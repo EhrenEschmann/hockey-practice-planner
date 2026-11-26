@@ -18,13 +18,14 @@ const U = {
   parent: { uid: 'pa', email: 'parent@example.com', name: 'Pat Parent' }, stranger: { uid: 'st', email: 'gran@example.com', name: 'Gran' },
 };
 const today = new Date(), iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const sunday = (() => { const d = new Date(today.getFullYear(), today.getMonth(), today.getDate()); d.setDate(d.getDate() - d.getDay()); return iso(d); })(); // this week's key
 const drill = (id, name, extra = {}) => ({ id, name, duration: 10, notes: `notes for ${name}`, view: { x: 0, y: 0, w: 200, h: 85 }, objects: [], ...extra });
 const SEED = { ownerUid: 'own', currentId: 'p1', practices: [
   { id: 'p0', team: 'Mites', date: iso(new Date(+today - 7 * 86400000)), time: '17:00', stage: 'team', updatedAt: 5, drills: [drill('d0', 'Last week')] },
   { id: 'p1', team: 'Mites', date: iso(today), time: '17:00', stage: 'team', updatedAt: 5, sharedWith: ['guest@example.com'], drills: [drill('d1', 'Warmup', { objects: [{ id: 'sk1', type: 'skater', x: 20, y: 40, color: 'blue', number: '1', speed: 20, path: [{ x: 100, y: 40 }] }] }), drill('d2', 'Secret', { hidden: true }), drill('d3', 'Scrimmage')] },
   { id: 'p2', team: 'Mites', date: iso(new Date(+today + 86400000)), stage: 'coaches', updatedAt: 5, drills: [drill('d4', 'Edges')] },
   { id: 'p3', team: 'Mites', date: iso(new Date(+today + 2 * 86400000)), stage: 'draft', updatedAt: 5, drills: [drill('d5', 'Draft drill')] }],
-  roster: { updatedAt: 5, teams: [{ id: 't1', name: 'Mites', coaches: [{ id: 'c1', name: 'Coach A', email: 'coach.a@example.com' }, { id: 'c2', name: 'Coach B', email: 'CoachB@example.com' }],
+  roster: { updatedAt: 5, teams: [{ id: 't1', name: 'Mites', club: true, weeks: { [sunday]: { tasks: [{ id: 'k1', title: 'Shots', unit: 'shots', target: 25, times: 3 }] } }, coaches: [{ id: 'c1', name: 'Coach A', email: 'coach.a@example.com' }, { id: 'c2', name: 'Coach B', email: 'CoachB@example.com' }],
     players: [{ id: 'pl1', name: 'Sam', contacts: [{ id: 'k1', rel: 'mom', name: 'Pat', email: 'parent@example.com' }] }] }] } };
 
 /** One signed-in (or not) browser: its own Chrome profile, so nothing leaks between personas. */
@@ -41,13 +42,17 @@ async function browser(user, { signInAs = null, seed = null } = {}) {
   await send('Page.enable');
   await send('Page.addScriptToEvaluateOnNewDocument', { source: pageBackend(CLOUD, user, signInAs)
     + `;window.confirm = () => true; window.alert = m => { (window.__alerts ||= []).push(m); };`
+    + `;window.__gates = []; window.__draws = 0; new MutationObserver(ms => {
+        const g = document.querySelector('#present-gate'); if (g && !g.hidden) { const t = document.querySelector('#present-msg').textContent; if (t && !window.__gates.includes(t)) window.__gates.push(t); }
+        for (const m of ms) if (m.target.id === 'present-body' && [...m.addedNodes].some(n => n.classList?.contains('pr-head'))) window.__draws++;
+      }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });`
     + (seed ? `;if (!localStorage.getItem('hpp.v1')) localStorage.setItem('hpp.v1', ${JSON.stringify(JSON.stringify(seed))});` : '') });
   const ev = async expr => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(`${r.exceptionDetails.exception?.description || r.exceptionDetails.text}\n  in: ${expr}`); return r.result.value; };
   const b = {
     ev,
     open: async path => { await send('Page.navigate', { url: ORIGIN + path }); await sleep(300); await b.settle(); },
-    /** wait until the viewer/editor has stopped "checking" and "loading" */
-    settle: async () => { for (let i = 0; i < 60; i++) { await sleep(150); if (await ev(`!!document.querySelector('#present') && !['Checking your sign-in…','Loading…'].includes(document.querySelector('#present-gate').hidden ? '' : document.querySelector('#present-msg').textContent)`)) break; } await sleep(250); },
+    /** wait until the viewer/editor has stopped "checking" and "loading": the sign-in is known and the screen has its live answer (the ↻ has stopped turning) */
+    settle: async () => { for (let i = 0; i < 60; i++) { await sleep(150); if (await ev(`!!document.querySelector('#present') && !document.querySelector('#present').classList.contains('syncing') && !['Checking your sign-in…','Loading…'].includes(document.querySelector('#present-gate').hidden ? '' : document.querySelector('#present-msg').textContent)`)) break; } await sleep(250); },
     until: async (expr, what, ms = 6000) => { for (let t = 0; t < ms; t += 150) { if (await ev(expr)) return true; await sleep(150); } fail(`timed out: ${what}`); return false; },
     path: () => ev('location.pathname + location.hash'),
     state: () => ev(`({ path: location.pathname, editor: getComputedStyle(document.querySelector('#layout')).display !== 'none', editorBuilt: !!document.querySelector('#plist-current').textContent,
@@ -67,6 +72,7 @@ const ok = (name, cond, detail) => { n++; if (cond) console.log(`  ✓ ${name}`)
 const app = spawn('node', ['serve.js'], { cwd: root, env: { ...process.env, PORT: String(APP) }, stdio: 'ignore' }); kids.push(app);
 const cloud = startFakeCloud(CLOUD);
 const reads = (email, path) => cloud.log.filter(l => l.user === email && l.path === path && l.op === 'get');
+const waitFor = async (fn, what, ms = 6000) => { for (let t = 0; t < ms; t += 100) { if (fn()) return true; await sleep(100); } fail(`timed out: ${what}`); return false; };
 try {
   console.log('planner: "/" is the editor\'s front door, and saving publishes');
   const planner = await browser(U.planner, { seed: SEED });
@@ -178,6 +184,57 @@ try {
   const logText = await planner.ev(`document.querySelector('#viewlog-body').textContent`);
   ok('the planner\'s Views log shows who viewed and played what', /Coach A/.test(logText) && /Pat Parent/.test(logText) && /Reactions after practice/.test(logText) && /1\. Warmup/.test(logText), logText.slice(0, 300));
 
+  console.log('the team\'s app: tabs change screens in place, and a returning visit starts on its screen');
+  await parent.open('/team/t1');
+  ok('a returning visit never shows the "checking" card: it opens on its screen from what the device kept', !(await parent.ev(`window.__gates.join('|')`)).includes('Checking'), await parent.ev(`window.__gates`));
+  await parent.ev(`window.__stay = 1`);
+  await parent.click('#present-tabs a[href="/team/t1/games"]'); await parent.until(`location.pathname === '/team/t1/games'`, 'the Games tab');
+  ok('a tap on the tab bar changes the screen without loading the page again', await parent.ev(`window.__stay === 1 && document.querySelector('#present-tabs .pr-tab.active span').textContent === 'Games'`));
+  await parent.ev('history.back()'); await parent.until(`location.pathname === '/team/t1'`, 'Back from the Games tab');
+  ok('…and Back returns to the tab before, on the same page', await parent.ev(`window.__stay === 1 && document.querySelectorAll('#present-body .pl-item').length === 2`));
+  await parent.click('#present-body a.pl-item[href="/team/t1/p1"]');
+  ok('a practice the list points at opens at once (it was fetched ahead), still on the same page', await parent.ev(`window.__stay === 1 && document.querySelectorAll('#present-body .pr-drill').length === 3`));
+  await parent.open('/team/t1/p1');
+  ok('a practice this device already has is drawn once: the live copy matched it, so nothing was redrawn', (await parent.ev(`window.__draws`)) === 1 && (await parent.state()).cards.length === 3, await parent.ev(`window.__draws`));
+  await coachA.open('/coach/t1/p1');
+  ok('…for a coach too, feedback buttons and all', (await coachA.ev(`window.__draws`)) === 1 && (await coachA.state()).fb === 3, await coachA.ev(`window.__draws`));
+  const ghost = await browser(null);
+  await ghost.open('/');
+  await ghost.ev(`localStorage.setItem('hpp.session', JSON.stringify({ uid: 'pa', email: 'parent@example.com', name: 'Pat Parent', isAnonymous: false }));
+    localStorage.setItem('hpp.inbox.parent@example.com', JSON.stringify({ persona: 'team', teams: { t1: { name: 'Mites', role: 'family' } } }));
+    localStorage.setItem('hpp.teamlist.t1', JSON.stringify([{ pid: 'p1', role: 'team', stage: 'team', team: 'Mites', teamId: 't1', date: '${iso(today)}', time: '17:00' }]))`);
+  await ghost.open('/team/t1'); s = await ghost.state();
+  ok('a remembered session that is no longer signed in ends at the sign-in screen, with nothing of its list left behind', s.signIn && !s.list.length && await ghost.ev(`!localStorage.getItem('hpp.session')`) && !cloud.log.some(l => l.user === null && l.path.startsWith('teams/t1/practices')), s);
+
+  console.log('weekly tasks: a family logs its player\'s week; the numbers are there on coming back, and for the coach');
+  const dow = today.getDay(), statDoc = () => cloud.db.get(`teams/t1/stats/pl1_${sunday}`), plus5 = `#tasks-mount button[data-inc="5"][data-task="k1"][data-day="${dow}"]`;
+  await parent.open('/team/t1/tasks'); await parent.until(`!!document.querySelector('${plus5}')`, 'the week\'s grid');
+  await parent.click(plus5); await waitFor(() => statDoc()?.values?.k1 === 5, 'the tap is saved');
+  ok('a tap on today logs it for the player', statDoc()?.days?.[dow]?.k1 === 5 && statDoc().by === 'parent@example.com', statDoc());
+  await parent.ev(`window.__stay = 2`);
+  await parent.click('#present-tabs a[href="/team/t1"]'); await parent.until(`location.pathname === '/team/t1'`, 'the Practice tab');
+  await parent.click('#present-tabs a[href="/team/t1/tasks"]');
+  ok('back on the Tasks tab the grid is there at once, with what was logged', await parent.ev(`window.__stay === 2 && document.querySelector('#tasks-mount .club-grid tr.today .dval')?.textContent === '5'`), await parent.ev(`document.querySelector('#tasks-mount')?.textContent.slice(0, 200)`));
+  await parent.click(plus5); await waitFor(() => statDoc()?.values?.k1 === 10, 'the second tap is saved');
+  ok('a second tap adds to the first: the week is saved from the numbers that are there, not from scratch', statDoc()?.days?.[dow]?.k1 === 10, statDoc());
+  await coachA.open('/coach/t1/tasks'); await coachA.until(`!!document.querySelector('#tasks-mount input[data-log="k1"][data-kind="total"][data-player="pl1"]')`, 'the weekly output, open for typing once the numbers are in');
+  ok('the coach\'s weekly output shows what the family logged', await coachA.ev(`document.querySelector('#tasks-mount input[data-log="k1"][data-kind="total"][data-player="pl1"]').value === '10'`));
+  await coachA.click('#present-tabs a[href="/coach/t1"]'); await coachA.until(`location.pathname === '/coach/t1'`, 'the dashboard');
+  ok('…and the dashboard has the week at once, from the same numbers', await coachA.ev(`/Shots/.test(document.querySelector('.dash-box')?.textContent || '') && /1 of 1 player logged something/.test(document.querySelector('.dash-box').textContent)`), await coachA.ev(`document.querySelector('.dash-box')?.textContent`));
+
+  console.log('survey: a family answers for its player, and the tab shows the answer on the way back');
+  cloud.db.set('polls/q1', { id: 'q1', team: 'Mites', question: 'Coming Saturday?', options: ['Yes', 'No'], createdAt: Date.now() });
+  cloud.db.set('polls/q1/answers/tokA', { player: 'Sam' });
+  cloud.db.set('teams/t1/polls/q1', { id: 'q1', question: 'Coming Saturday?', createdAt: Date.now(), players: [{ id: 'pl1', name: 'Sam', token: 'tokA' }] });
+  await parent.open('/team/t1/questions'); await parent.until(`!!document.querySelector('.qt-player')`, 'the survey');
+  ok('the Survey tab shows a family its own skater\'s question, unanswered', await parent.ev(`document.querySelectorAll('.qt-player').length === 1 && document.querySelector('.qt-player span').textContent === 'not answered'`));
+  await parent.ev(`window.__stay = 3`);
+  await parent.click('.qt-player'); await parent.until(`!!document.querySelector('.ask-opt[data-opt="Yes"]')`, 'the answer page');
+  await parent.click('.ask-opt[data-opt="Yes"]'); await parent.click('#ask-save'); await waitFor(() => cloud.db.get('polls/q1/answers/tokA')?.choice === 'Yes', 'the answer is saved');
+  await parent.until(`/Saved/.test(document.querySelector('#ask-status')?.textContent || '')`, 'the answer page says so');
+  await parent.click('#ask-back'); await parent.until(`location.pathname === '/team/t1/questions' && document.querySelector('#ask-screen').hidden`, 'back on the Survey tab');
+  ok('…and back on the tab the answer just given is already there, without a page load', await parent.ev(`window.__stay === 3 && document.querySelector('.qt-player span')?.textContent === 'Yes'`), await parent.ev(`document.querySelector('#present-body').textContent.slice(0, 200)`));
+
   console.log('planner: feedback, previews');
   await planner.open('/editor/p1');
   await planner.until(`document.querySelector('#btn-feedback').textContent.includes('1')`, 'feedback badge');
@@ -234,8 +291,7 @@ try {
   console.log('sign out');
   await coachA.click('#present-account'); await coachA.click('#present-signout');
   await coachA.until(`!document.querySelector('#present-signin').hidden`, 'signed out');
-  ok('signing out drops the offline copies and the cached list', await coachA.ev(`!Object.keys(localStorage).some(k => k.startsWith('hpp.viewcache.') || k.startsWith('hpp.inbox.'))`));
-} catch (e) { failed++; console.log(`\n  ✗ crashed: ${e.stack || e}`); }
+  ok('signing out drops the offline copies, the cached list and the remembered session', await coachA.ev(`!Object.keys(localStorage).some(k => k.startsWith('hpp.viewcache.') || k.startsWith('hpp.inbox.') || k === 'hpp.session')`));} catch (e) { failed++; console.log(`\n  ✗ crashed: ${e.stack || e}`); }
 
 console.log(`\n${n - failed < 0 ? 0 : n - failed} / ${n} passed${failed ? ` — ${failed} failed` : ''}`);
 for (const k of kids) k.kill();

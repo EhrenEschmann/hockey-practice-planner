@@ -353,6 +353,8 @@ function presentDoc(p) {
   // An older link named the practice alone: now that its team is known, the address gets the full form.
   if (screen?.screen === 'practice' && !screen.teamId && p.teamId) { screen.teamId = p.teamId; history.replaceState(null, '', routePath({ view: presentAudience, teamId: p.teamId, pid: p.id })); }
   $('#present-title').textContent = practiceLabel(p) + (who.persona === 'planner' ? ` · ${presentAudience} view` : '');
+  presentSig = sigOf(p);
+  homeGone();
   if (!showingPractice) { showingPractice = true; applyPresentMode(); }
   $('#present-body').innerHTML = presentHTML(p);
   wirePresentAnims(p);
@@ -376,6 +378,25 @@ function presentDoc(p) {
   paintWhen();
 }
 let presentPractice = null; // the practice on screen, for the audit log
+// What the cards on screen were drawn from. A live copy that matches it (the device's copy was current, or only the
+// sharing bookkeeping changed) is not drawn again — see presentSame.
+let presentSig = null;
+const sigOf = p => JSON.stringify([p, feedbackOn, presentAudience, presentOwner, who.persona === 'planner']);
+/**
+ * The live copy turned out to be what is already on screen: nothing is redrawn — a drill that is playing keeps playing,
+ * an open video stays open, the page stays where it was scrolled — and only what needed the connection is caught up:
+ * the recordings not on this device yet, the view log, the coach's own feedback marks.
+ */
+function presentSame() {
+  const p = presentPractice; if (!p) return;
+  $('#present-gate').hidden = true;
+  presentNote('');
+  for (const d of p.drills) { if (d.intro) fetchClip(presentOwner, p.id, d); prefetchNarration(presentOwner, p.id, d); }
+  flushViewQueue();
+  loadMyFeedback(p);
+  if (presentMode === 'focus') noteCurrentView(p); else watchListViews(p);
+  paintWhen();
+}
 /** While the practice is happening (its date is today), the drill on the clock right now says so, with the minutes it has left. */
 let nowTimer = 0;
 function tickNow() {
@@ -583,6 +604,7 @@ function wirePresentAnims(p) {
 }
 /** A message card over the viewer. `opts`: signIn / reload / request (show that control), list: '/coach' (a link back to their practices). */
 function presentMsg(msg, opts = {}) {
+  if (!showingPractice) { $('#present-body').innerHTML = ''; homeGone(); } // the card is see-through: a list (or a "Loading…") must not sit behind it
   $('#present-gate').hidden = false;
   $('#present-msg').textContent = msg;
   $('#present-signin').hidden = !opts.signIn;
@@ -602,6 +624,7 @@ async function presentSignOut() {
   closeAcct();
   try { for (const k of Object.keys(localStorage)) if (k.startsWith('hpp.viewcache.') || k.startsWith('hpp.inbox.') || k.startsWith('hpp.teamlist.')) localStorage.removeItem(k); } catch { /* storage blocked */ }
   try { localStorage.removeItem(viewQueueKey); } catch { /* fine */ }
+  forgetSession();
   leavePractice();
   try { await cloudSync?.signOut(); } catch (e) { presentMsg(`Sign-out failed: ${e?.message || e}`); }
 }
@@ -697,14 +720,35 @@ let screen = { screen: 'checking' };
 const inboxKey = email => `hpp.inbox.${email}`;
 const ownerFlag = () => { try { return localStorage.getItem('hpp.owner') === '1'; } catch { return false; } };
 
+// The account this device last saw signed in. Firebase needs its SDK and a round trip to the sign-in service before it
+// says who is here; until it does, the app opens as this person, from what the device kept — their list document, the
+// team lists, the practice copies; for the planner, the local store — so a returning visit starts on its screen, not on
+// a "checking" card. Firebase's answer then confirms it (nothing moves) or replaces it (signed out, another account:
+// the usual screens). Only what is already on the device shows on the strength of it: every cloud read still waits for
+// the real sign-in and goes through the rules.
+const SESSION_KEY = 'hpp.session';
+let remembered = null;
+try { const v = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); remembered = v?.uid ? v : null; } catch { remembered = null; }
+function rememberUser(u) {
+  const next = u ? { uid: u.uid, email: u.email || '', name: u.name || '', isAnonymous: !!u.isAnonymous } : null;
+  if (JSON.stringify(next) === JSON.stringify(remembered)) return;
+  remembered = next;
+  try { if (next) localStorage.setItem(SESSION_KEY, JSON.stringify(next)); else localStorage.removeItem(SESSION_KEY); } catch { /* storage blocked: the next start just checks first */ }
+}
+/** The cloud is up and has said who is signed in: reads and live lists can be asked for. */
+const cloudLive = () => cloudBoot === 'ready' && authKnown;
+/** Still on the way there: the SDK is loading, or the sign-in check is out. */
+const cloudPending = () => cloudBoot === 'loading' || (cloudBoot === 'ready' && !authKnown);
+/** Who is using the app: the signed-in account once Firebase has answered; until then the one this device remembers. */
+const sessionUser = () => (authKnown ? cloudSync?.user || null : cloudPending() ? remembered : null);
+
 /** { persona: 'checking' | 'offline' | 'anonymous' | 'planner' | 'coach' | 'team' | 'unknown', roles: { [practiceId]: 'coach' | 'team' } } */
 function currentWho() {
   if (cloudBoot === 'none') return { persona: 'planner' }; // local-only install (no Firebase config): nothing to sign in to
-  if (cloudBoot === 'loading') return { persona: 'checking' };
   // Cloud didn't load: the planner's own device still works offline; anyone else sees what this device kept, or an error.
   if (cloudBoot === 'failed') return { persona: ownerFlag() ? 'planner' : 'offline' };
-  if (!authKnown) return { persona: 'checking' };
-  const u = cloudSync?.user;
+  const u = sessionUser();
+  if (!authKnown && !u) return { persona: 'checking' }; // nobody remembered on this device: wait for Firebase's answer
   if (!u) return { persona: 'anonymous' };
   if (isOwner(u)) return { persona: 'planner', teams: plannerTeams(), practiceTeam: Object.fromEntries(store.data.practices.map(p => [p.id, p.teamId || teamOf(p)?.id || null])) };
   if (u.isAnonymous) return { persona: 'guest', roles: {} }; // may watch open practices; has no inbox
@@ -716,14 +760,16 @@ function currentWho() {
 
 /** Follow the signed-in viewer's list document live: being approved, or a practice being released, shows up without a reload. */
 function watchInbox() {
-  const u = cloudSync?.user;
-  const email = u && !isOwner(u) ? String(u.email || '').toLowerCase() : null;
-  if (email === inboxFor) return;
-  inboxUnsub?.(); inboxUnsub = null; clearTimeout(inboxTimer);
-  inboxFor = email; viewerInbox = undefined; inboxStale = false;
-  if (!email || !cloudBackend?.subscribePerson) return;
-  for (const rec of teamLists.values()) rec.unsub?.(); teamLists.clear(); // another person: their teams' lists start over
-  try { viewerInbox = JSON.parse(localStorage.getItem(inboxKey(email)) || 'null') || undefined; } catch { viewerInbox = undefined; } // last known list: the rink has no signal
+  const u = sessionUser();
+  const email = (u && !isOwner(u) ? String(u.email || '').toLowerCase() : '') || null;
+  if (email !== inboxFor) {
+    inboxUnsub?.(); inboxUnsub = null; clearTimeout(inboxTimer);
+    inboxFor = email; viewerInbox = undefined; inboxStale = false;
+    for (const rec of teamLists.values()) rec.unsub?.(); teamLists.clear(); // another person: their teams' lists start over
+    forgetSession(); // …and so does everything fetched for the one before
+    if (email) { try { viewerInbox = JSON.parse(localStorage.getItem(inboxKey(email)) || 'null') || undefined; } catch { viewerInbox = undefined; } } // last known list: the rink has no signal, and a start doesn't wait for one
+  }
+  if (!email || inboxUnsub || !cloudLive() || !cloudBackend?.subscribePerson) return; // the cloud is still starting: the list kept from the last visit stands until it is up
   inboxTimer = setTimeout(() => { if (viewerInbox === undefined) { inboxStale = true; refreshScreen(); } }, 8000);
   inboxUnsub = cloudBackend.subscribePerson(email, (doc, err) => {
     clearTimeout(inboxTimer);
@@ -739,29 +785,97 @@ function watchInbox() {
 }
 
 const viewCacheKey = pid => `hpp.viewcache.${pid}`;
+// Practices as last read from the cloud this session (pid → { raw, at }): one that was open, or one fetched ahead from a
+// list. Opening it paints from here at once and the live copy takes over underneath. Memory only — the copies kept for
+// offline use (hpp.viewcache.*) are still just the practices this person actually opened.
+const practiceMem = new Map();
+const prefetching = new Set(); // pids being fetched ahead, or tried and refused (one attempt a session)
+let presentPending = false;    // a practice is on screen (or about to be) and its live copy has not answered yet
+let presentSlow = 0;           // timer: say so if that answer is taking long
+let presentCachedAt = 0;       // when the copy on screen was read
+/** Everything fetched for whoever was signed in: gone when they sign out or another account takes over. */
+function forgetSession() {
+  practiceMem.clear(); prefetching.clear(); clubMem.clear(); surveyMem.clear(); warmed.clear();
+  clubState.doc = null; clubState.stats = new Map(); clubState.reopen = null;
+}
 function leavePractice() {
-  stopPresentAnims(); presentUnsub?.(); presentUnsub = null; presentKey = null; presentShownId = null; presentPractice = null;
+  stopPresentAnims(); presentUnsub?.(); presentUnsub = null; presentKey = null; presentShownId = null; presentPractice = null; presentSig = null;
+  presentPending = false; clearTimeout(presentSlow);
   presentViewIO?.disconnect(); clearTimeout(viewTimer); clearInterval(nowTimer); closeFeedback();
-  if (showingPractice) { showingPractice = false; $('#present-body').innerHTML = ''; applyPresentMode(); }
+  if (showingPractice) { showingPractice = false; $('#present-body').innerHTML = ''; homeGone(); applyPresentMode(); }
   paintWhen();
 }
-/** The copy of a practice this device kept from the last visit (rink mode) — shown with a note about why it is not live. */
-function showCachedPractice(pid, note) {
-  let cached = null;
-  try { cached = JSON.parse(localStorage.getItem(viewCacheKey(pid)) || 'null'); } catch { cached = null; }
-  if (!cached?.p) return false;
+/**
+ * The copy of a practice this device has — read earlier this session, or kept from the last visit (rink mode) — put up
+ * while the live one is asked for. `note` says why it is not live ('' = nothing yet: the ↻ turns, and showPractice
+ * speaks up only if the answer is slow). `feedback`: draw it with the coach's feedback buttons, as the live copy will be.
+ */
+function showCachedPractice(pid, note, { as = presentAudience, feedback = false } = {}) {
   if (presentKey !== `cached/${pid}`) {
+    let cached = null;
+    const mem = practiceMem.get(pid);
+    if (mem) cached = { p: publishedCopy(mem.raw, mem.raw.owner || 'local', as), at: mem.at };
+    else { try { cached = JSON.parse(localStorage.getItem(viewCacheKey(pid)) || 'null'); } catch { cached = null; } }
+    if (!cached?.p) return false;
     leavePractice(); presentKey = `cached/${pid}`;
     (cached.p.drills || []).forEach(migrateDrill);
-    presentOwner = cached.p.owner || 'local'; feedbackOn = false;
+    presentOwner = cached.p.owner || 'local'; feedbackOn = feedback; presentCachedAt = cached.at;
     presentDoc(cached.p);
   }
-  presentNote(`Offline copy from ${stamp(cached.at)} — ${note}`);
+  presentNote(note ? `Offline copy from ${stamp(presentCachedAt)} — ${note}` : '');
   return true;
+}
+/** Nothing on this device for it yet: its name over a quiet "Loading…" (the ↻ turns) instead of a card across the screen. */
+function showLoading(pid, as) {
+  if (presentKey === `loading/${pid}`) return;
+  leavePractice(); presentKey = `loading/${pid}`;
+  const x = practiceItems(as).find(i => i.pid === pid);
+  $('#present-title').textContent = x ? practiceLabel(x) : '';
+  $('#present-gate').hidden = true; presentNote('');
+  $('#present-body').innerHTML = '<div class="pl-list"><p class="muted">Loading…</p></div>'; homeGone();
+  $('#present-scroll').scrollTop = 0;
+}
+/** Fetch a practice ahead of its being opened (the one a list points at, one a finger just landed on): opening it is then instant. */
+function prefetchPractice(teamId, pid) {
+  if (!teamId || !pid || !cloudLive() || !cloudBackend?.subscribePractice || who.persona === 'planner' || practiceMem.has(pid) || prefetching.has(pid)) return;
+  prefetching.add(pid);
+  let done = false, stop = null;
+  stop = cloudBackend.subscribePractice(teamId, pid, (raw, err) => { // the live listener, dropped at its first answer
+    if (done) return;
+    done = true; setTimeout(() => stop?.(), 0);
+    if (raw && !err) { practiceMem.set(pid, { raw, at: Date.now() }); prefetching.delete(pid); }
+  });
+}
+/** From a list: the practice the calendar points at, the one after it, and the newest unopened video message. */
+function prefetchLikely(as, items) {
+  const today = todayISO();
+  const cal = items.filter(x => x.kind !== 'message' && x.stage !== 'draft').sort(byCalendar);
+  const focus = cal.length ? calendarFocus(cal, today) : null;
+  const next = cal.find(x => x !== focus && (x.date || '') >= today);
+  const seen = seenMessages(), news = items.find(x => x.kind === 'message' && x.stage !== 'draft' && !seen.has(x.pid));
+  for (const x of [focus, next, news]) if (x) prefetchPractice(x.teamId, x.pid);
+}
+$('#present-body').addEventListener('pointerdown', e => { // a finger on a list row: its practice is on the way before the tap completes
+  const a = e.target.closest('a.pl-item[data-nav]'); if (!a) return;
+  const rt = parseRoute({ pathname: a.getAttribute('href') });
+  if (rt.teamId && rt.pid) prefetchPractice(rt.teamId, rt.pid);
+}, { passive: true });
+
+/**
+ * The ↻ in the top bar turns while the screen still waits on the cloud for its first live answer — the sign-in check at
+ * a start, a team's list, the practice on screen. It stands in for the cards and notes that used to cover the screen
+ * while that happened: what the device has is up and usable meanwhile.
+ */
+function paintBusy() {
+  const rec = screen.screen === 'list' && screen.teamId ? teamLists.get(screen.teamId) : null;
+  const busy = navigator.onLine !== false && (cloudPending() || presentPending || (!!rec && !rec.ready));
+  $('#present').classList.toggle('syncing', busy);
 }
 
 /** Put the right screen up for the URL and whoever is signed in; called at boot, on navigation and on every sign-in / list change. */
-function refreshScreen() {
+function refreshScreen() { routeScreen(); paintBusy(); }
+function routeScreen() {
+  watchInbox();
   who = currentWho();
   const waiting = who.persona === 'checking' || who.persona === 'offline';
   // Until we know who this is, only links from before paths existed and unknown paths move; everything else waits where it is.
@@ -790,8 +904,8 @@ function refreshScreen() {
   $('#present').hidden = !presenting;
   keepAwake(r.screen === 'practice');
   if (!presenting) { leavePractice(); return; }
-  $('#present-user').textContent = who.persona === 'guest' ? 'Guest' : cloudSync?.user?.name || '';
-  $('#present-account').hidden = !cloudSync?.user;
+  $('#present-user').textContent = who.persona === 'guest' ? 'Guest' : sessionUser()?.name || '';
+  $('#present-account').hidden = !sessionUser(); // (its sheet opens once the sign-in is confirmed)
   if (!cloudSync?.user) closeAcct();
   applyPresentMode();
   // The tab bar stays up throughout the team's app — the home tabs and inside a practice or game alike — whenever a team is in hand.
@@ -801,7 +915,7 @@ function refreshScreen() {
   const offlineMsg = `Couldn't connect. Check your internet connection — a content blocker or a filtered Wi-Fi network can also stop it — then try again.${cloudBootError ? ` (${cloudBootError})` : ''}`;
   $('#ask-screen').hidden = r.screen !== 'ask';
   switch (r.screen) {
-    case 'ask': leavePractice(); showAsk(r); break;
+    case 'ask': leavePractice(); homeGone(); showAsk(r); break; // (coming back, the survey is drawn afresh with the answer just given)
     case 'practice': showPractice(r); paintWhen(); break; // the list may have changed under an open practice (a newer one released)
     case 'list': leavePractice(); showList(r); break;
     case 'teams': leavePractice(); showTeams(r); break;
@@ -847,29 +961,40 @@ function showPractice(r) {
       presentDoc(publishedCopy(mine, ownerFor(), r.as));
       return;
     }
-    if (!cloudBackend) { leavePractice(); presentMsg("This practice isn't on this device.", { list: `/${r.as}` }); return; }
+    if (!cloudBackend && !cloudPending()) { leavePractice(); presentMsg("This practice isn't on this device.", { list: `/${r.as}` }); return; }
+  }
+  const mayComment = r.as === 'coach' && (who.teams || []).find(t => t.id === r.teamId)?.role === 'coach';
+  if (!cloudLive()) { // the cloud is still starting: the copy on this device stands in, and this runs again once it is up
+    if (!showCachedPractice(pid, '', { as: r.as, feedback: mayComment })) showLoading(pid, r.as);
+    return;
   }
   if (!r.teamId) { // an older link that named only the practice: its team is in the index — then back here with the full address
-    const key0 = `lookup/${pid}`; if (presentKey === key0) return; presentUnsub?.(); presentUnsub = null; presentKey = key0;
-    if (!showCachedPractice(pid, 'finding its team…')) { leavePractice(); presentKey = key0; presentMsg('Loading…'); }
-    cloudBackend.lookupTeam(pid).then(t => { if (presentKey !== key0) return; presentKey = null; if (t) navigate(routePath({ view: r.as, teamId: t, pid }), { replace: true }); else { leavePractice(); presentMsg('This practice no longer exists.', { list: `/${r.as}` }); } })
-      .catch(e => { if (presentKey === key0) { presentKey = null; leavePractice(); presentMsg(`Could not find that practice: ${e?.message || e}`, { reload: true }); } });
+    const key0 = `lookup/${pid}`; if (presentKey === key0) return; presentUnsub?.(); presentUnsub = null;
+    if (!showCachedPractice(pid, '', { as: r.as })) showLoading(pid, r.as);
+    presentKey = key0; presentPending = true;
+    cloudBackend.lookupTeam(pid).then(t => { if (presentKey !== key0) return; presentKey = null; presentPending = false; if (t) navigate(routePath({ view: r.as, teamId: t, pid }), { replace: true }); else { leavePractice(); presentMsg('This practice no longer exists.', { list: `/${r.as}` }); paintBusy(); } })
+      .catch(e => { if (presentKey === key0) { presentKey = null; leavePractice(); presentMsg(`Could not find that practice: ${e?.message || e}`, { reload: true }); paintBusy(); } });
     return;
   }
   watchTeamList(r.teamId); // the switcher bar lists this team
-  const mayComment = r.as === 'coach' && (who.teams || []).find(t => t.id === r.teamId)?.role === 'coach';
   const key = `live/${r.as}/${r.teamId}/${pid}/${mayComment}`;
   if (presentKey === key) return; // already watching this practice
-  const hadCopy = showCachedPractice(pid, 'checking for updates…');
+  // What this device has goes up at once — drawn as the live copy will be, so when that turns out to be the same nothing
+  // is drawn twice. No note yet: the ↻ turns, and only a slow answer (or no connection) is worth a line across the screen.
+  const hadCopy = showCachedPractice(pid, navigator.onLine === false ? 'reconnect to get updates.' : '', { as: r.as, feedback: mayComment });
   presentUnsub?.(); presentUnsub = null;
-  presentKey = key; feedbackOn = mayComment;
-  if (!hadCopy) { leavePractice(); presentKey = key; feedbackOn = mayComment; presentMsg('Loading…'); }
+  if (!hadCopy) showLoading(pid, r.as);
+  presentKey = key; feedbackOn = mayComment; presentPending = true;
+  clearTimeout(presentSlow);
+  presentSlow = setTimeout(() => { if (presentKey === key && presentPending && showingPractice) presentNote(`Offline copy from ${stamp(presentCachedAt)} — still checking for updates…`); }, 5000);
   presentUnsub = cloudBackend.subscribePractice(r.teamId, pid, (raw, err) => {
     if (presentKey !== key) return;
+    presentPending = false; clearTimeout(presentSlow);
     if (err) {
       // Not (or no longer) on the list: the copy kept for offline use goes too, rather than outliving the access.
       if (err.code === 'permission-denied') {
         try { localStorage.removeItem(viewCacheKey(pid)); } catch { /* fine */ }
+        practiceMem.delete(pid);
         leavePractice(); presentKey = key;
         if (who.persona === 'guest') presentMsg("This practice isn't open to guests. Sign in with the Google account your coach has on the team list.", { signIn: true });
         else if (who.persona === 'unknown') { try { sessionStorage.setItem('hpp.wanted', location.pathname); } catch { /* fine */ } navigate('/request-access', { replace: true }); } // on no roster and not an open practice: ask for access (and come back here once approved)
@@ -877,14 +1002,17 @@ function showPractice(r) {
         else presentMsg("This practice isn't available to you. It will show up in your list once your coach sends it out.", { list: routePath({ view: r.as, teamId: r.teamId }) }); // on the team, but this one is a draft, or not yet released to their role
       } else if (!showingPractice) presentMsg(`Could not load the practice: ${err.message || err}`, { reload: true });
       else presentNote('Offline — showing the copy on this device.');
+      paintBusy();
       return;
     }
-    if (!raw) { try { localStorage.removeItem(viewCacheKey(pid)); } catch { /* fine */ } leavePractice(); presentKey = key; return presentMsg('This practice no longer exists.', { list: `/${r.as}` }); }
+    if (!raw) { try { localStorage.removeItem(viewCacheKey(pid)); } catch { /* fine */ } practiceMem.delete(pid); leavePractice(); presentKey = key; presentMsg('This practice no longer exists.', { list: `/${r.as}` }); paintBusy(); return; }
+    practiceMem.set(pid, { raw, at: Date.now() });
     const p = publishedCopy(raw, raw.owner || 'local', r.as); // as the audience gets it: hidden (and, for the team, coaches-only) drills and the sharing bookkeeping left out
     (p.drills || []).forEach(migrateDrill);
     try { localStorage.setItem(viewCacheKey(pid), JSON.stringify({ p, at: Date.now() })); } catch { /* full/blocked storage: live view still works */ }
     presentOwner = p.owner || 'local'; feedbackOn = mayComment;
-    presentDoc(p);
+    if (showingPractice && presentSig === sigOf(p)) presentSame(); else presentDoc(p);
+    paintBusy();
   });
 }
 
@@ -895,14 +1023,17 @@ const teamLists = new Map(); // teamId → { items, ready, error, unsub }
 const teamListKey = teamId => `hpp.teamlist.${teamId}`;
 function watchTeamList(teamId) {
   const mine = (who.teams || []).find(t => t.id === teamId);
-  if (!teamId || !mine || !cloudBackend?.subscribeTeamPractices || !cloudSync?.user || who.persona === 'planner') return; // only someone on the team may list it
+  if (!teamId || !mine || who.persona === 'planner') return; // only someone on the team may list it
   const role = mine.role === 'coach' ? 'coach' : 'team';
-  const had = teamLists.get(teamId);
-  if (had?.role === role) return;
-  had?.unsub?.(); // their role on the team changed: the list is asked for again with the stages that role may read
-  const rec = { role, items: [], ready: false, error: null, unsub: null };
-  try { rec.items = JSON.parse(localStorage.getItem(teamListKey(teamId)) || '[]').filter(x => x.role === role); } catch { /* fine */ }
-  teamLists.set(teamId, rec);
+  let rec = teamLists.get(teamId);
+  if (rec?.role !== role) { // first sight of this team — or their role on it changed, and the list is asked for again with the stages that role may read
+    rec?.unsub?.();
+    rec = { role, items: [], ready: false, error: null, slow: false, unsub: null, timer: 0 };
+    try { rec.items = JSON.parse(localStorage.getItem(teamListKey(teamId)) || '[]').filter(x => x.role === role); } catch { /* fine */ } // the list from the last visit stands until the live one answers
+    teamLists.set(teamId, rec);
+  }
+  if (rec.unsub || !cloudLive() || !cloudBackend?.subscribeTeamPractices || !cloudSync?.user) return; // the cloud is still starting: asked for once it is up
+  rec.timer = setTimeout(() => { if (!rec.ready) { rec.slow = true; refreshScreen(); } }, 6000); // no answer in a while: the list on screen is called what it is
   const item = h => ({ pid: h.id, role, stage: h.stage, team: h.team || '', teamId, date: h.date || '', time: h.time || '', drillCount: h.drillCount || 0, minutes: h.minutes || 0, drillNames: h.drillNames || [], ...(h.surface === 'dryland' ? { surface: 'dryland' } : {}), ...(h.kind === 'game' ? { kind: 'game', opponent: h.opponent || '' } : {}), ...(h.kind === 'message' ? { kind: 'message', title: h.title || '', to: h.to || [], sentAt: h.sentTeamAt || h.sentCoachesAt || 0 } : {}) });
   let listed = null; // the team's list
   let direct = role === 'team' ? rec.items.filter(x => x.kind === 'message' && x.stage === 'coaches') : []; // what was sent to this family by name: last visit's, until the live answer lands (the two lists arrive apart)
@@ -912,6 +1043,7 @@ function watchTeamList(teamId) {
     refreshScreen();
   };
   const u1 = cloudBackend.subscribeTeamPractices(teamId, role === 'coach' ? ['coaches', 'team'] : ['team'], (heads, err) => {
+    clearTimeout(rec.timer); rec.slow = false;
     if (err) { rec.ready = true; rec.error = err; refreshScreen(); return; }
     listed = (heads || []).filter(h => !h.shareOnly).map(item);
     rec.ready = true; rec.error = null;
@@ -923,7 +1055,7 @@ function watchTeamList(teamId) {
   const u2 = role === 'team' && me && cloudBackend.subscribeDirect
     ? cloudBackend.subscribeDirect(teamId, me, (heads, err) => { direct = err ? [] : (heads || []).filter(h => h.kind === 'message').map(item); if (listed) publish(); })
     : null;
-  rec.unsub = () => { u1?.(); u2?.(); };
+  rec.unsub = () => { clearTimeout(rec.timer); u1?.(); u2?.(); };
 }
 /** The practices this person can open on /coach or /team: { pid, role, team, teamId, date, time }. The planner previewing one practice (`all`) can step through drafts too. */
 function practiceItems(as) {
@@ -991,12 +1123,26 @@ function showTeams(r) {
   const as = r.as;
   $('#present-title').textContent = 'Your teams';
   $('#present-gate').hidden = true; presentNote('');
-  $('#present-body').innerHTML = `<div class="pl-list"><h2>Teams</h2>${(who.teams || []).map(t => `<a class="pl-item" href="${routePath({ view: as === 'coach' && t.role === 'coach' ? 'coach' : 'team', teamId: t.id })}" data-nav><b>${escHtml(t.name || 'Team')}</b><span>${t.role === 'coach' ? 'coach' : 'family'}</span></a>`).join('')}</div>`;
-  $('#present-scroll').scrollTop = 0;
+  paintHome(`teams/${as}`, `<div class="pl-list"><h2>Teams</h2>${(who.teams || []).map(t => `<a class="pl-item" href="${routePath({ view: as === 'coach' && t.role === 'coach' ? 'coach' : 'team', teamId: t.id })}" data-nav><b>${escHtml(t.name || 'Team')}</b><span>${t.role === 'coach' ? 'coach' : 'family'}</span></a>`).join('')}</div>`);
 }
 /** A team's home, as an app: Practice (the one the calendar points at, then the rest), Tasks (a club team's week) and Games (notes). */
 const LIST_TAB_DEFS = [['dashboard', 'Dashboard', 'dashboard'], ['practice', 'Practice', 'calendar'], ['tasks', 'Tasks', 'tasks'], ['games', 'Games', 'games'], ['messages', 'Messages', 'video'], ['questions', 'Survey', 'notes']]; // Dashboard: coaches only
 let listKey = null; // which home is on screen, so a repaint doesn't wipe the Tasks tab while someone types
+let homeHTML = null; // …and what it was drawn from
+let surveyFor = null; // the Survey tab this visit has already asked the cloud for
+/** Something other than a home screen now fills the viewer: the next home is drawn from scratch. */
+function homeGone() { listKey = null; homeHTML = null; surveyFor = null; }
+/**
+ * Draw a home screen. Screens are redrawn on every sign-in, list or roster event, most of which change nothing on the
+ * one in view: the page is only touched when its content differs, and only goes back to the top when it is a different
+ * screen — a live update must not yank a list out from under a thumb.
+ */
+function paintHome(key, html) {
+  const fresh = listKey !== key;
+  if (fresh || homeHTML !== html) $('#present-body').innerHTML = html;
+  listKey = key; homeHTML = html;
+  if (fresh) $('#present-scroll').scrollTop = 0;
+}
 /** The bottom tab bar: Dashboard (coaches) · Practice · Tasks (club teams) · Games — `tab` is the lit one. */
 function paintTabs(as, teamId, tab) {
   const club = clubsFor().some(c => c.id === teamId);
@@ -1032,13 +1178,15 @@ function showList(r) {
   const today = todayISO();
   const tn = r.teamId ? teamName(r.teamId) : '';
   $('#present-title').textContent = `${tn || 'Practices'}${who.persona === 'planner' ? ` — ${as} view` : ''}`;
-  $('#present-gate').hidden = true; presentNote(inboxStale || (rec && !rec.ready && rec.items.length) ? 'Offline — this is the list from your last visit.' : '');
+  // The list kept from the last visit is on screen until the live one answers. That is worth saying only when the answer
+  // is not coming (no connection, or a long wait) — at an ordinary start it is there a moment later, and the ↻ turns meanwhile.
+  $('#present-gate').hidden = true; presentNote(inboxStale || (rec && !rec.ready && rec.items.length && (rec.slow || navigator.onLine === false)) ? 'Offline — this is the list from your last visit.' : '');
   $('#present-home').title = (who.teams || []).length > 1 ? 'Your teams' : 'All your practices';
   const club = r.teamId ? clubsFor().find(c => c.id === r.teamId) : null;
   const key = `${as}/${r.teamId}/${tab}`;
-  if (tab === 'tasks') { if (listKey === key && $('#tasks-tab')) return; listKey = key; renderTasksTab(club, as); $('#present-scroll').scrollTop = 0; return; }
-  if (tab === 'questions') { listKey = key; renderQuestionsTab(r, key); $('#present-scroll').scrollTop = 0; return; }
-  listKey = key;
+  if (tab !== 'questions') surveyFor = null;
+  if (tab === 'tasks') { if (listKey === key && $('#tasks-tab')) return; listKey = key; homeHTML = null; renderTasksTab(club, as); $('#present-scroll').scrollTop = 0; return; }
+  if (tab === 'questions') { if (listKey === key && surveyFor === key) return; const fresh = listKey !== key; listKey = key; if (fresh) homeHTML = null; renderQuestionsTab(r, key); if (fresh) $('#present-scroll').scrollTop = 0; return; }
   const empty = loading ? '<p class="muted">Loading…</p>' : rec?.error && !rec.items.length ? `<p class="warn">Could not load this team's practices: ${escHtml(rec.error.message || rec.error)}</p>` : null;
   const row = x => `<a class="pl-item" href="${itemPath(as, x)}" data-nav>
       <b>${escHtml(docTitle(x))}</b><span>${escHtml(whenLabel(x, true))}</span>
@@ -1072,32 +1220,42 @@ function showList(r) {
       ${upcoming.length ? `<h2>Upcoming</h2>${upcoming.map(row).join('')}` : ''}
       ${past.length ? `<h2>Earlier</h2>${past.map(row).join('')}` : ''}`;
   }
-  $('#present-body').innerHTML = `<div class="pl-list">${html}</div>`;
-  $('#present-scroll').scrollTop = 0;
+  paintHome(key, `<div class="pl-list">${html}</div>`);
+  if (cloudLive()) { prefetchLikely(as, all); warmTabs(r, club); }
+}
+/**
+ * A team's home is up and live: read what its other tabs will show — this week's tasks and numbers, the survey — so the
+ * first tap on one paints at once instead of starting at "Loading…". Once per team a session, after the screen has settled.
+ */
+const warmed = new Set();
+function warmTabs(r, club) {
+  const key = `${r.as}/${r.teamId}`;
+  if (!r.teamId || warmed.has(key) || (who.persona !== 'coach' && who.persona !== 'team')) return;
+  warmed.add(key);
+  setTimeout(() => {
+    if (!cloudLive()) return;
+    if (club) { // as the Tasks tab picks: a family's first skater, else the team's week
+      const family = club.role !== 'coach' || (r.as === 'team' && (club.players || []).length > 0);
+      if (!family) { if (!clubOf(club.id).at[`w/${weekKey()}`]) fetchClubWeek(club.id, weekKey()); }
+      else if (club.players?.[0]) fetchProfile(club.id, club.players[0].id);
+    }
+    const sk = `${r.as}/${r.teamId}/questions`;
+    if (!surveyMem.has(sk) && cloudBackend?.loadTeamPolls) fetchSurvey(r, sk).catch(() => {});
+  }, 500);
 }
 // ---------- the coach's dashboard: the season at a glance, and how the week's tasks are going across the team ----------
-const dashCache = new Map(); // teamId → { week, ready, error, tasks, players, stats }
-/** The week's task list, the roster and every player's numbers for one team — fetched once per week, then the dashboard repaints. */
+/**
+ * The week's task list, the roster and every player's numbers for one team, as the dashboard reads them: from what this
+ * session already has (clubMem) at once, and asked for again when that is older than a moment — the dashboard repaints
+ * when the answer lands, and only if it differs.
+ */
 function loadDashboard(teamId, week) {
-  const had = dashCache.get(teamId);
-  if (had && had.week === week) return had;
-  const rec = { week, ready: false, error: null, tasks: [], players: {}, stats: new Map() };
-  dashCache.set(teamId, rec);
-  (async () => {
-    try {
-      const doc = await loadClubDoc(teamId);
-      if (!doc) throw new Error('could not load the club team');
-      rec.players = doc.players || {};
-      rec.tasks = who.persona === 'planner' ? tasksForWeek(doc, week) : ((await cloudBackend.loadTasks(teamId, week))?.tasks || []);
-      if (cloudBackend?.loadWeekStats && cloudSync?.user) {
-        const [now, old] = await Promise.all([cloudBackend.loadWeekStats(teamId, week), cloudBackend.loadWeekStats(teamId, legacyWeek(week)).catch(() => [])]);
-        for (const s of old) rec.stats.set(s.playerId, { ...s, week });
-        for (const s of now) rec.stats.set(s.playerId, s);
-      }
-    } catch (e) { rec.error = e?.message || String(e); }
-    rec.ready = true; refreshScreen();
-  })();
-  return rec;
+  const mem = clubOf(teamId), view = `w/${week}`, doc = clubDocNow(teamId);
+  if (!cloudPending() && Date.now() - (mem.at[view] || 0) > 20000) fetchClubWeek(teamId, week).then(() => refreshScreen());
+  const stats = new Map();
+  for (const s of mem.stats.values()) if (s.week === week) stats.set(s.playerId, s);
+  const seen = mem.seen.has(view) && !!doc; // numbers from earlier this session stay up over a failed refresh
+  return { week, ready: seen || !!mem.errors[view], error: seen ? null : mem.errors[view] || null, tasks: tasksForWeek(doc, week), players: doc?.players || {}, stats };
 }
 function dashboardHTML(r, all, club, today) {
   const as = r.as, bar = pct => `<div class="dash-bar"><i class="${pct >= 1 ? '' : pct > 0 ? 'part' : 'none'}" style="width:${Math.round(pct * 100)}%"></i></div>`;
@@ -1183,65 +1341,108 @@ function clubsFor() {
   return Object.entries(viewerInbox?.teams || {}).filter(([, t]) => t.club).map(([id, t]) => ({ id, name: t.name || '', role: t.role === 'coach' ? 'coach' : 'family', players: t.players || [] }));
 }
 const clubRole = teamId => who.persona === 'planner' ? 'coach' : ((who.teams || []).find(t => t.id === teamId)?.role === 'coach' ? 'coach' : 'family');
-const clubState = { teamId: null, doc: null, week: weekKey(), stats: new Map(), player: null, mount: null, busy: '' };
+const clubState = { teamId: null, doc: null, week: weekKey(), stats: new Map(), player: null, mount: null, busy: '', reopen: null };
 const weekLabel = w => { const s = weekStart(w); if (!s) return w; const e = new Date(s); e.setDate(e.getDate() + 6); const f = d => `${d.getMonth() + 1}/${d.getDate()}`; return `${w === weekKey() ? 'This week · ' : ''}${f(s)}–${f(e)}`; };
-const myEmail = () => String(cloudSync?.user?.email || '').toLowerCase();
-/** The club document: the planner's own roster is the truth; everyone else reads club/{teamId}. */
-async function loadClubDoc(teamId) {
-  if (who.persona === 'planner') { const t = (store.roster.teams || []).find(x => x.id === teamId); return clubDoc(t); }
-  if (!cloudBackend?.loadTeam) return null;
-  try { // the team and its players; each week's task list is fetched as that week comes on screen (loadWeekTasks)
-    const [team, players] = await Promise.all([cloudBackend.loadTeam(teamId), cloudBackend.loadPlayers(teamId)]);
-    if (!team) return null;
-    return { id: teamId, name: team.name || '', club: !!team.club, players, weeks: {} };
-  } catch { return null; }
+const myEmail = () => String(sessionUser()?.email || '').toLowerCase();
+// What the club screens have read this session, per team: the club document, each week's task list, and every stat seen
+// (`${playerId}_${week}` → stat). The Tasks tab, a player's week, the weekly output and the coach's dashboard all draw
+// from it, so coming back to one paints at once and the fresh answer lands underneath — instead of every visit starting
+// over at "Loading…". `seen` records which views have had a full answer ('p/<playerId>': all of a player's weeks,
+// 'w/<week>': everyone's week): until then a grid is not offered for logging, since a tap is written as the whole
+// week's document and must start from the numbers that are really there.
+const clubMem = new Map(); // teamId → { doc, weeks, stats, seen, errors, at }
+const clubOf = teamId => { let m = clubMem.get(teamId); if (!m) clubMem.set(teamId, m = { doc: null, weeks: {}, stats: new Map(), seen: new Set(), errors: {}, at: {} }); return m; };
+/** The club document as this session has it, without asking: the planner's own roster is the truth; everyone else's is what was last read. */
+const clubDocNow = teamId => (who.persona === 'planner' ? clubDoc((store.roster.teams || []).find(x => x.id === teamId)) : clubOf(teamId).doc);
+/** Stats from the cloud join the session's copy — unless a newer one is already here (a tap whose save is still on its way). `week`: file them under this key (numbers logged under an old week key). */
+function takeStats(mem, list, week = null) {
+  for (const s0 of list || []) {
+    const s = week ? { ...s0, week } : s0, k = `${s.playerId}_${s.week}`, cur = mem.stats.get(k);
+    if (!cur || (cur.updatedAt || 0) <= (s.updatedAt || 0)) mem.stats.set(k, s);
+  }
 }
-const loadingWeeks = new Set();
-/** A viewer's task list for one week, fetched once and kept on the club document. */
+/** Read the club document: the team and its players (each week's task list joins it as that week comes on screen — fetchWeekTasks). Refreshed in place, so a screen holding it sees the update. */
+async function loadClubDoc(teamId) {
+  const mem = clubOf(teamId);
+  if (who.persona === 'planner') return mem.doc = clubDocNow(teamId);
+  if (!cloudBackend?.loadTeam) return mem.doc;
+  try {
+    const [team, players] = await Promise.all([cloudBackend.loadTeam(teamId), cloudBackend.loadPlayers(teamId)]);
+    if (!team) return mem.doc = null;
+    mem.doc = Object.assign(mem.doc || {}, { id: teamId, name: team.name || '', club: !!team.club, players, weeks: mem.weeks });
+  } catch { /* no connection: what this session already has, if anything */ }
+  return mem.doc;
+}
+const loadingWeeks = new Map(); // `${teamId}/${week}` → the read in flight
+/** A viewer's task list for one week, kept on the session's club document. `again`: ask even though it is here (the coach may have changed it). */
+function fetchWeekTasks(teamId, week, again = false) {
+  const mem = clubOf(teamId), key = `${teamId}/${week}`;
+  if (who.persona === 'planner' || !cloudBackend?.loadTasks || (week in mem.weeks && !again)) return Promise.resolve();
+  if (!loadingWeeks.has(key)) loadingWeeks.set(key, cloudBackend.loadTasks(teamId, week).then(doc => { mem.weeks[week] = doc?.tasks || []; }, () => { mem.weeks[week] ||= []; }).finally(() => loadingWeeks.delete(key)));
+  return loadingWeeks.get(key);
+}
+/** A week came on screen whose list is not here yet: fetch it, then repaint. */
 function loadWeekTasks(week) {
-  const d = clubState.doc; if (!d || who.persona === 'planner' || week in (d.weeks || {}) || loadingWeeks.has(`${clubState.teamId}/${week}`)) return;
-  loadingWeeks.add(`${clubState.teamId}/${week}`);
-  cloudBackend.loadTasks(clubState.teamId, week).then(doc => { d.weeks[week] = doc?.tasks || []; }).catch(() => { d.weeks[week] = []; })
-    .finally(() => { loadingWeeks.delete(`${clubState.teamId}/${week}`); if (clubState.doc === d) renderClub(); });
+  const d = clubState.doc, teamId = clubState.teamId; if (!d || who.persona === 'planner' || week in (d.weeks || {}) || loadingWeeks.has(`${teamId}/${week}`)) return;
+  fetchWeekTasks(teamId, week).then(() => { if (clubState.doc === d) renderClub({ keepFocus: true }); });
+}
+/** One week of a club team in a single round trip: the team and its players, the week's task list, everyone's numbers. → whether it all arrived. */
+async function fetchClubWeek(teamId, week) {
+  const mem = clubOf(teamId), view = `w/${week}`;
+  mem.at[view] = Date.now();
+  try {
+    const online = !!cloudBackend?.loadWeekStats && !!cloudSync?.user;
+    // Numbers logged in the Monday-week days sit under the old key for the same week: read both, the new key winning.
+    const [doc, now, old] = await Promise.all([loadClubDoc(teamId), online ? cloudBackend.loadWeekStats(teamId, week) : [],
+      online ? cloudBackend.loadWeekStats(teamId, legacyWeek(week)).catch(() => []) : [], fetchWeekTasks(teamId, week, true)]);
+    if (!doc) throw new Error('could not load the club team');
+    takeStats(mem, old, week); takeStats(mem, now);
+    mem.seen.add(view);
+    delete mem.errors[view];
+    return true;
+  } catch (e) { mem.errors[view] = e?.message || String(e); return false; }
 }
 async function openClubOutput(teamId, { mount, sheet = false, week = weekKey(), navless = false }) {
   if (week > weekKey()) week = weekKey(); // never a week ahead: there is nothing logged to show
-  clubState.teamId = teamId; clubState.player = null; clubState.week = week; clubState.stats = new Map(); clubState.busy = 'Loading…'; clubState.navless = navless;
-  clubState.mount = mount;
+  Object.assign(clubState, { teamId, player: null, week, stats: clubOf(teamId).stats, doc: clubDocNow(teamId), navless, mount, reopen: null });
   if (sheet) $('#present-club').hidden = false;
-  renderClub();
-  clubState.doc = await loadClubDoc(teamId);
-  if (!clubState.doc) { clubState.busy = '✗ Could not load this club team — are the latest firestore.rules deployed?'; renderClub(); return; }
+  if (cloudPending()) { clubState.busy = 'Loading…'; clubState.reopen = () => openClubOutput(teamId, { mount, sheet, week, navless }); renderClub(); return; } // asked for once the cloud is up (bootCloud)
   await loadClubWeek();
 }
+/** A player's weeks in a single round trip: the team and its players, this week's task list, all the player's numbers. → '' when it all arrived, else what to say. */
+async function fetchProfile(teamId, playerId) {
+  const mem = clubOf(teamId), online = !!cloudBackend?.loadPlayerStats && !!cloudSync?.user;
+  const [doc, all] = await Promise.all([loadClubDoc(teamId),
+    online ? cloudBackend.loadPlayerStats(teamId, playerId).then(list => ({ list }), e => ({ error: e })) : null, fetchWeekTasks(teamId, weekKey(), true)]);
+  if (!doc) return '✗ Could not load this club team.';
+  if (!all) return '✗ Sign in to see and log the numbers.';
+  if (all.error) return `✗ Could not load the numbers: ${all.error?.message || all.error}`;
+  takeStats(mem, all.list.filter(s => /W/.test(s.week)).map(s => ({ ...s, week: normalWeek(s.week) }))); // old Monday-week keys first…
+  takeStats(mem, all.list.filter(s => !/W/.test(s.week))); // …then the current form, which wins
+  mem.seen.add(`p/${playerId}`);
+  return '';
+}
 async function openProfile(teamId, playerId, { mount = $('#present-club-body'), sheet = mount === $('#present-club-body') } = {}) {
-  clubState.teamId = teamId; clubState.player = playerId; clubState.week = weekKey(); clubState.stats = new Map(); clubState.busy = 'Loading…'; clubState.undo = [];
-  clubState.mount = mount; if (sheet) $('#present-club').hidden = false;
-  renderClub();
-  clubState.doc = await loadClubDoc(teamId);
-  if (!clubState.doc) { clubState.busy = '✗ Could not load this club team.'; renderClub(); return; }
-  if (!cloudBackend?.loadPlayerStats || !cloudSync?.user) { clubState.busy = '✗ Sign in to see and log the numbers.'; renderClub(); return; }
-  try {
-    const all = await cloudBackend.loadPlayerStats(teamId, playerId);
-    for (const s of all) if (/W/.test(s.week)) clubState.stats.set(`${s.playerId}_${normalWeek(s.week)}`, { ...s, week: normalWeek(s.week) }); // old Monday-week keys first…
-    for (const s of all) if (!/W/.test(s.week)) clubState.stats.set(`${s.playerId}_${s.week}`, s); // …then the current form, which wins
-    clubState.busy = '';
-  }
-  catch (e) { clubState.busy = `✗ Could not load the numbers: ${e?.message || e}`; }
+  const mem = clubOf(teamId);
+  Object.assign(clubState, { teamId, player: playerId, week: weekKey(), stats: mem.stats, doc: clubDocNow(teamId), undo: [], mount, reopen: null });
+  clubState.busy = mem.seen.has(`p/${playerId}`) ? '' : 'Loading…';
+  if (sheet) $('#present-club').hidden = false;
+  renderClub(); // what this session has, at once; the fresh answer lands underneath
+  if (cloudPending()) { clubState.reopen = () => openProfile(teamId, playerId, { mount, sheet }); return; } // asked for once the cloud is up (bootCloud)
+  const said = await fetchProfile(teamId, playerId);
+  if (clubState.teamId !== teamId || clubState.player !== playerId || clubState.mount !== mount) return; // another player or screen took over meanwhile
+  clubState.doc = mem.doc; clubState.busy = said;
   renderClub();
 }
 async function loadClubWeek() {
-  clubState.busy = 'Loading…'; renderClub();
-  if (!cloudBackend?.loadWeekStats || !cloudSync?.user) { clubState.busy = '✗ Sign in to see the numbers — they live in the cloud.'; renderClub(); return; }
-  try {
-    // Numbers logged in the Monday-week days sit under the old key for the same week: read both, the new key winning.
-    const [now, old] = await Promise.all([cloudBackend.loadWeekStats(clubState.teamId, clubState.week), cloudBackend.loadWeekStats(clubState.teamId, legacyWeek(clubState.week)).catch(() => [])]);
-    for (const s of old) clubState.stats.set(`${s.playerId}_${clubState.week}`, { ...s, week: clubState.week });
-    for (const s of now) clubState.stats.set(`${s.playerId}_${s.week}`, s);
-    clubState.busy = '';
-  }
-  catch (e) { clubState.busy = `✗ Could not load the numbers: ${e?.message || e}`; }
-  renderClub();
+  const teamId = clubState.teamId, week = clubState.week, mem = clubOf(teamId), had = mem.seen.has(`w/${week}`);
+  clubState.busy = had ? '' : 'Loading…'; renderClub({ keepFocus: had });
+  if (!cloudBackend?.loadWeekStats || !cloudSync?.user) { clubState.doc = await loadClubDoc(teamId); clubState.busy = clubState.doc ? '✗ Sign in to see the numbers — they live in the cloud.' : '✗ Could not load this club team — are the latest firestore.rules deployed?'; renderClub(); return; }
+  const ok = await fetchClubWeek(teamId, week);
+  if (clubState.teamId !== teamId || clubState.week !== week || clubState.player) return; // another week or screen took over meanwhile
+  clubState.doc = mem.doc;
+  clubState.busy = ok ? '' : !mem.doc ? '✗ Could not load this club team — are the latest firestore.rules deployed?' : `✗ Could not load the numbers: ${mem.errors[`w/${week}`]}`;
+  renderClub({ keepFocus: had }); // (someone typing a number in keeps their field: the fresh numbers are in state and show at the next repaint)
 }
 const statFor = (playerId, week) => clubState.stats.get(`${playerId}_${week}`) || { playerId, week, values: {}, done: {} };
 const unitName = k => TASK_UNITS[k.unit] || k.unit;
@@ -1333,10 +1534,15 @@ function renderClub({ keepFocus = false } = {}) {
   const nav = clubState.navless ? '' : `<div class="club-week"><button data-club="prev" title="Earlier week">◀</button><span>${escHtml(weekLabel(week))}</span><button data-club="next" title="Later week" ${week >= weekKey() ? 'disabled' : ''}>▶</button>${week !== weekKey() ? '<button data-club="now" class="club-now" title="Back to the current week">This week</button>' : ''}</div>`;
   const note = `<div class="club-note muted small${/✗/.test(clubState.busy) ? ' warn' : ''}">${escHtml(clubState.busy)}</div>`;
   if (!d) { m.innerHTML = `<div class="club-head"><h3>Club</h3></div>${note}`; return; }
-  if (who.persona !== 'planner' && !(week in (d.weeks || {}))) loadWeekTasks(week);
+  const seen = clubOf(clubState.teamId).seen;
+  const listKnown = who.persona === 'planner' || week in (d.weeks || {}); // a viewer's week list is fetched as the week comes on screen
+  if (!listKnown) loadWeekTasks(week);
   const tasks = tasksForWeek(d, week); // each week has its own list; an unset week is empty
+  const noTasks = listKnown ? null : '<p class="muted">Loading…</p>';
   if (clubState.player) { // one player's profile: the week as a grid — days down, tasks across, a tap per rep logged
     const pl = d.players?.[clubState.player] || { name: 'Player' };
+    // Not until this player's numbers have been read: a tap is saved as the whole week's document, built on what is here.
+    if (!seen.has(`p/${clubState.player}`)) { m.innerHTML = `<div class="club-head"><h3>🏒 ${escHtml(pl.name || 'Player')} <span class="muted small">· ${escHtml(d.name)}</span></h3></div>${note}`; return; }
     const s = statFor(clubState.player, week);
     const ws = weekStart(week), todayKey = todayISO(), dayDate = i => { const x = new Date(ws); x.setDate(x.getDate() + i); return x; };
     const iso = x => `${x.getFullYear()}-${pad2(x.getMonth() + 1)}-${pad2(x.getDate())}`;
@@ -1361,13 +1567,14 @@ function renderClub({ keepFocus = false } = {}) {
     if (who.persona !== 'planner') for (const w of weeks) if (!(w in (d.weeks || {}))) loadWeekTasks(w);
     const hist = weeks.length > 1 ? `<div class="club-hist"><h3 class="small muted">Recent weeks</h3>${weeks.filter(w => w !== week).map(w => { const st = statFor(clubState.player, w), wt = tasksForWeek(d, w); return `<div class="club-hist-week"><b>${escHtml(weekLabel(w).replace('This week · ', ''))}</b> ${wt.length ? wt.map(k => `<span>${escHtml(k.title)}: ${k.times > 1 ? `${st.done?.[k.id] ?? '·'}/${k.times}× · ` : ''}${st.values?.[k.id] ?? '·'}${k.target ? `/${k.target * (k.times || 1)}` : ''}</span>`).join(' ') : '<span class="muted">no tasks</span>'}</div>`; }).join('')}</div>` : '';
     m.innerHTML = `<div class="club-head"><h3>🏒 ${escHtml(pl.name || 'Player')} <span class="muted small">· ${escHtml(d.name)}</span></h3>${nav}<button data-club="close" title="Close">✕</button></div>
-      ${tasks.length ? `<div class="club-grid-wrap"><table class="club-grid"><thead><tr><th></th>${head}</tr></thead><tbody>${earlier}${rows}<tr class="week"><th><b>Week</b></th>${totals}</tr></tbody></table></div>` : '<p class="muted">No tasks set for this week.</p>'}${note}
+      ${tasks.length ? `<div class="club-grid-wrap"><table class="club-grid"><thead><tr><th></th>${head}</tr></thead><tbody>${earlier}${rows}<tr class="week"><th><b>Week</b></th>${totals}</tr></tbody></table></div>` : noTasks || '<p class="muted">No tasks set for this week.</p>'}${note}
       <p class="muted small club-undo-row"><button data-club="undo" ${clubState.undo?.length ? '' : 'disabled'} title="Put back what the last tap changed">↶ Undo last tap</button> Tap + on the day it happened — each tap is saved. A day stays open for ${LOG_WINDOW_DAYS} days, then locks 🔒. The week row adds the days up and fills toward the goal.</p>${hist}`;
     return;
   }
   // the whole team: players down, tasks across; coaches and the planner may type in a number for anyone
   const players = Object.entries(d.players || {}).map(([id, p]) => ({ id, name: p.name || 'Player' })).sort((a, b) => a.name.localeCompare(b.name));
-  const mayLog = clubRole(clubState.teamId) === 'coach';
+  const coach = clubRole(clubState.teamId) === 'coach';
+  const mayLog = coach && seen.has(`w/${week}`); // typing a number in waits for the week's numbers too: it is saved over the player's whole week
   const cell = (pl, k) => {
     const s = statFor(pl.id, week), v = s.values?.[k.id], n = s.done?.[k.id], met = progressOf(k, s) >= 1;
     const box = (kind, val, ph) => mayLog ? `<input type="number" min="0" step="1" inputmode="numeric" data-log="${k.id}" data-kind="${kind}" data-player="${pl.id}" value="${val ?? ''}" placeholder="${ph}">` : `<b>${val ?? '·'}</b>`;
@@ -1375,12 +1582,12 @@ function renderClub({ keepFocus = false } = {}) {
   };
   const total = pl => { const s = statFor(pl.id, week); const t = tasks.filter(k => k.target || k.times > 1); if (!t.length) return ''; const pct = t.reduce((a, k) => a + progressOf(k, s), 0) / t.length; return `<td class="num">${(pct * 100).toFixed(0)}%<div class="club-bar"><i class="${pct >= 1 ? '' : 'part'}" style="width:${(pct * 100).toFixed(0)}%"></i></div></td>`; };
   m.innerHTML = `${clubState.navless ? '' : `<div class="club-head"><h3>📊 ${escHtml(d.name)} <span class="muted small">· weekly output</span></h3>${nav}${clubState.mount === $('#present-club-body') ? '<button data-club="close" title="Close">✕</button>' : ''}</div>`}
-    ${tasks.length && players.length ? `<table class="club-table"><thead><tr><th>Player</th>${tasks.map(k => `<th class="num">${escHtml(k.title)}<br><span class="muted">${escHtml(goalText(k))}</span></th>`).join('')}${tasks.some(k => k.target) ? '<th class="num">Week</th>' : ''}</tr></thead><tbody>${players.map(pl => `<tr><td>${escHtml(pl.name)}</td>${tasks.map(k => cell(pl, k)).join('')}${total(pl)}</tr>`).join('')}</tbody></table>` : `<p class="muted">${tasks.length ? 'No players on the roster yet.' : 'No task list for this week — set one up on the team\'s calendar under 👥 Team.'}</p>`}
-    ${note}<p class="muted small">${mayLog ? 'Families log their own player\'s numbers from their practice list; you can type a number in for anyone — it saves when you leave the field.' : 'Numbers come from each player\'s family, logged from their practice list.'}</p>`;
+    ${tasks.length && players.length ? `<table class="club-table"><thead><tr><th>Player</th>${tasks.map(k => `<th class="num">${escHtml(k.title)}<br><span class="muted">${escHtml(goalText(k))}</span></th>`).join('')}${tasks.some(k => k.target) ? '<th class="num">Week</th>' : ''}</tr></thead><tbody>${players.map(pl => `<tr><td>${escHtml(pl.name)}</td>${tasks.map(k => cell(pl, k)).join('')}${total(pl)}</tr>`).join('')}</tbody></table>` : noTasks || `<p class="muted">${tasks.length ? 'No players on the roster yet.' : 'No task list for this week — set one up on the team\'s calendar under 👥 Team.'}</p>`}
+    ${note}<p class="muted small">${coach ? 'Families log their own player\'s numbers from their practice list; you can type a number in for anyone — it saves when you leave the field.' : 'Numbers come from each player\'s family, logged from their practice list.'}</p>`;
 }
 /** A task's how-to from the profile: play the clip (tap again to stop), or open the video under the task. */
 async function playTaskHowto(kind, taskId) {
-  const k = (clubState.doc?.tasks || []).find(x => x.id === taskId); if (!k) return;
+  const k = tasksForWeek(clubState.doc, clubState.week).find(x => x.id === taskId); if (!k) return;
   const box = clubState.mount?.querySelector(`[data-task-box="${taskId}"]`);
   if (kind === 'audio') {
     if (clubState.playing) { const was = clubState.playing.taskId; clubState.playing.stop(); if (was === taskId) return; }
@@ -1423,36 +1630,42 @@ let myRequestFor = null;
 let attemptLogged = null; // uid whose failed sign-in this session already recorded
 // ---------- the team's Questions tab: one shared page — a parent taps their player and answers for them ----------
 let qtSkater = null; // which of the viewer's own skaters the team Questions tab is showing
-async function renderQuestionsTab(r, key) {
-  const body = $('#present-body');
-  body.innerHTML = '<div class="pl-list"><p class="muted">Loading the survey…</p></div>';
-  let polls = [];
-  try { polls = await cloudBackend.loadTeamPolls(r.teamId); }
-  catch (e) { if (listKey === key) body.innerHTML = `<div class="pl-list"><p class="warn">Could not load the survey: ${escHtml(e?.message || String(e))}</p></div>`; return; }
-  if (listKey !== key) return; // navigated away while loading
-  polls.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-  // The team link shows a family their own skater(s); the coach link shows the whole sheet, any player answerable.
-  const myEmail = String(cloudSync?.user?.email || '').toLowerCase();
+const surveyMem = new Map(); // tab key → { polls, answers }: the survey as last read this session — drawn at once on a return, refreshed underneath
+/** Whose answers a survey screen shows: the team link gives a family their own skater(s); the coach link the whole sheet, any player answerable. */
+function surveyScope(r) {
+  const me = myEmail();
   let mine = [];
   if (who.persona === 'planner') {
     const t = (store.roster.teams || []).find(x => x.id === r.teamId);
-    mine = (t?.players || []).filter(pl => pl.id && (pl.contacts || []).some(c => String(c.email || '').toLowerCase() === myEmail)).map(pl => ({ id: pl.id, name: pl.name || '' }));
+    mine = (t?.players || []).filter(pl => pl.id && (pl.contacts || []).some(c => String(c.email || '').toLowerCase() === me)).map(pl => ({ id: pl.id, name: pl.name || '' }));
   } else mine = ((who.teams || []).find(t => t.id === r.teamId)?.players || []).filter(pl => pl.id);
-  const parentView = r.as === 'team' && mine.length > 0;
+  return { mine, parentView: r.as === 'team' && mine.length > 0 };
+}
+/** Read a team's questions and the answers this screen shows into the session's copy (surveyMem). Throws when the questions can't be read. */
+async function fetchSurvey(r, key) {
+  const { mine, parentView } = surveyScope(r);
+  const polls = await cloudBackend.loadTeamPolls(r.teamId);
+  polls.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   // current answers — a family fetches only its own skaters', the coach sheet everyone's
   const answers = {};
   await Promise.all(polls.flatMap(poll => (poll.players || []).filter(pl => !parentView || mine.some(x => x.id === pl.id)).map(async pl => {
     try { answers[`${poll.id}/${pl.token}`] = await cloudBackend.loadPollAnswer(poll.id, pl.token); } catch { /* unanswered */ }
   })));
-  if (listKey !== key) return;
+  surveyMem.set(key, { polls, answers });
+}
+function renderQuestionsTab(r, key) {
+  const body = $('#present-body');
+  const { mine, parentView } = surveyScope(r);
   const when = poll => usDate(new Date(poll.createdAt || 0).toISOString().slice(0, 10));
-  const tile = (poll, pl) => {
-    const a = answers[`${poll.id}/${pl.token}`];
-    return `<a class="qt-player${a?.choice ? ' answered' : ''}" href="${routePath({ view: 'ask', pollId: poll.id, token: pl.token })}" data-nav>
-            <b>${escHtml(pl.name)}</b><span>${escHtml(a?.choice || 'not answered')}</span></a>`;
-  };
   const paint = () => {
-    if (listKey !== key) return;
+    const mem = surveyMem.get(key);
+    if (listKey !== key || !mem) return;
+    const { polls, answers } = mem;
+    const tile = (poll, pl) => {
+      const a = answers[`${poll.id}/${pl.token}`];
+      return `<a class="qt-player${a?.choice ? ' answered' : ''}" href="${routePath({ view: 'ask', pollId: poll.id, token: pl.token })}" data-nav>
+            <b>${escHtml(pl.name)}</b><span>${escHtml(a?.choice || 'not answered')}</span></a>`;
+    };
     if (parentView && !mine.some(x => x.id === qtSkater)) qtSkater = mine[0].id;
     const skater = parentView ? mine.find(x => x.id === qtSkater) : null;
     const card = poll => parentView ? `
@@ -1467,21 +1680,27 @@ async function renderQuestionsTab(r, key) {
         <div class="qt-sub muted small">Tap a player to see or change their answer.</div>
         <div class="qt-grid">${(poll.players || []).map(pl => tile(poll, pl)).join('')}</div>
       </div>`;
-    body.innerHTML = `<div class="pl-list">
+    const html = `<div class="pl-list">
       <h2>Survey</h2>
       ${parentView && mine.length > 1 ? `<div class="qt-switch">${mine.map(x => `<button class="qt-sk${x.id === qtSkater ? ' on' : ''}" data-skater="${x.id}">${escHtml(x.name)}</button>`).join('')}</div>` : ''}
       ${polls.length ? polls.map(card).join('') : '<p class="muted">No survey questions right now.</p>'}
     </div>`;
+    if (html === homeHTML) return; // the fresh answer matches what is up: nothing to redraw
+    body.innerHTML = html; homeHTML = html;
     for (const b of body.querySelectorAll('[data-skater]')) b.addEventListener('click', () => { qtSkater = b.dataset.skater; paint(); });
     for (const b of body.querySelectorAll('[data-qdel]')) b.addEventListener('click', async () => {
       const poll = polls.find(x => x.id === b.dataset.qdel); if (!poll) return;
       if (!confirm(`Delete “${poll.question}” and all its answers? The links stop working.`)) return;
       b.disabled = true; b.textContent = 'Deleting…';
       try { await deletePoll(poll, r.teamId); } catch (e) { b.disabled = false; b.textContent = '✕ Delete'; alert(`Could not delete: ${e?.message || e}`); return; }
-      polls = polls.filter(x => x.id !== poll.id); paint();
+      mem.polls = mem.polls.filter(x => x.id !== poll.id); paint();
     });
   };
-  paint();
+  if (surveyMem.has(key)) paint(); // what this session has, at once
+  else body.innerHTML = '<div class="pl-list"><p class="muted">Loading the survey…</p></div>';
+  if (cloudPending()) return; // the cloud is still starting: asked for once it is up (surveyFor stays unset, so the next refresh comes back here)
+  surveyFor = key;
+  fetchSurvey(r, key).then(paint, e => { if (listKey === key && !surveyMem.has(key)) body.innerHTML = `<div class="pl-list"><p class="warn">Could not load the survey: ${escHtml(e?.message || String(e))}</p></div>`; });
 }
 /** The planner deletes a question from the team's sheet: its answers, the poll, the team's copy — and the planner's own list of questions (📊 Survey) stays in step. */
 async function deletePoll(poll, teamId) {
@@ -1507,6 +1726,7 @@ async function showAsk(r) {
   const a = askState;
   const card = html => { scr.innerHTML = `<div class="ask-card">${html}</div>`; };
   const u = cloudSync?.user;
+  if (cloudPending()) { card('<p class="muted">One moment…</p>'); return; } // the cloud is still starting: back here once it is up
   if (!cloudBackend) { card('<p>This link needs a connection — try again online.</p>'); return; }
   if (!u) {
     if (!a.anonTried && cloudSync?.signInAnon) { // no account needed: slip in as a guest
@@ -1567,6 +1787,7 @@ $('#ask-screen').addEventListener('click', async e => {
     try {
       await cloudBackend.savePollAnswer(a.pollId, a.token, doc);
       a.answer = { ...a.answer, ...doc };
+      for (const mem of surveyMem.values()) if (`${a.pollId}/${a.token}` in mem.answers) mem.answers[`${a.pollId}/${a.token}`] = a.answer; // the survey tab shows it the moment they go back
       renderAsk('Saved ✓ — thanks!');
     } catch (err) { renderAsk(`Could not save: ${err?.message || err}`); }
   }
@@ -2156,14 +2377,17 @@ async function bootCloud() {
     store, backend,
     canSync: isOwner, // viewers only read what is released to them: no practices are pulled into or saved from their account
     onStatus: (state, detail) => {
+      const first = !authKnown;
       authKnown = true;
+      rememberUser(sync.user); // the next start opens as this person straight away (or, signed out, at the sign-in screen)
       renderCloudStatus(sync, state, detail);
       signInError = state === 'error' && !sync.user ? detail || '' : '';
       if (sync.user) { try { if (isOwner(sync.user)) localStorage.setItem('hpp.owner', '1'); else localStorage.removeItem('hpp.owner'); } catch { /* storage blocked */ } }
       if (sync.user && isOwner(sync.user) && state === 'saved' && !uploadsChecked) { uploadsChecked = true; loadEditor().then(() => editorApi.uploadPendingIntros?.()); } // first quiet moment after sign-in
       if (sync.user && isOwner(sync.user)) loadEditor().then(() => editorApi.loadAIRecord?.()); // the planner's device: the encrypted key record, and the editor warmed up for the toolbar
-      watchInbox(); watchPlannerFeeds();
-      refreshScreen(); // who is signed in decides the screen
+      watchPlannerFeeds();
+      refreshScreen(); // who is signed in decides the screen (and their list document is followed from here: watchInbox)
+      if (first) { const again = clubState.reopen; clubState.reopen = null; if (again && clubState.mount?.isConnected) again(); } // a Tasks screen opened before the cloud was up
     },
     onRemote: (ids, { full } = {}) => {
       // Practices changed from another device (or first sync): refresh what is on screen.
@@ -2190,7 +2414,10 @@ let appVersion = null;
 async function readVersion() {
   try { const r = await fetch('/version.json', { cache: 'no-store' }); if (!r.ok) return null; return (await r.json()).v || null; } catch { return null; }
 }
-async function ensureLatestViewer() {
+let versionChecked = 0;
+async function ensureLatestViewer(now = false) {
+  if (!now && Date.now() - versionChecked < 60000) return;
+  versionChecked = Date.now();
   const v = await readVersion();
   if (!v) return;
   if (!appVersion) { appVersion = v; return; }
@@ -2202,7 +2429,7 @@ async function ensureLatestViewer() {
   location.reload();
 }
 ensureLatestViewer(); // remember the stamp this page started with
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && presenting) ensureLatestViewer(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && presenting) ensureLatestViewer(true); });
 
 // The editor settings sheet changes the saved presentation mode without presenting (so no relayout).
 const setPresentModePref = v => { presentMode = v; try { localStorage.setItem('hpp.viewmode', v); } catch { /* fine */ } };

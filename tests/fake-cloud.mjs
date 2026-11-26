@@ -27,7 +27,7 @@ export function startFakeCloud(port) {
       const t = seg[1];
       if (seg.length === 2) return write ? isAdmin(u, t) : isAdmin(u, t) || isMember(u, t);
       if (seg[2] === 'members') return write ? isAdmin(u, t) : isAdmin(u, t) || (signedIn(u) && email(u) === seg[3]) || isCoach(u, t) || (op === 'list' && isAdmin(u, t));
-      if (['players', 'tasks', 'media'].includes(seg[2])) return write ? isAdmin(u, t) : isAdmin(u, t) || isMember(u, t);
+      if (['players', 'tasks', 'media', 'polls'].includes(seg[2])) return write ? isAdmin(u, t) : isAdmin(u, t) || isMember(u, t);
       if (seg[2] === 'stats') return write ? isAdmin(u, t) || isCoach(u, t) || signedIn(u) : isAdmin(u, t) || isCoach(u, t) || signedIn(u);
       if (seg[2] !== 'practices') return false;
       const pid = seg[3];
@@ -52,6 +52,12 @@ export function startFakeCloud(port) {
     }
     if (seg[0] === 'feedback*') return isPlanner(u); // collection group
     if (seg[0] === 'practiceIndex') return write ? isPlanner(u) : !!u;
+    if (seg[0] === 'polls') { // a question and its answers: the personal link's token is the identity
+      if (seg.length === 2) return write ? isPlanner(u) : !!u;
+      if (isPlanner(u)) return true;
+      if (op === 'get') return !!u;
+      return op === 'set' && !!u && !!cur && data.player === cur.player && typeof data.choice === 'string' && data.choice.length <= 120 && typeof data.note === 'string' && data.note.length <= 500;
+    }
     if (seg[0] === 'people') return write || op === 'list' ? isPlanner(u) : isPlanner(u) || (signedIn(u) && email(u) === seg[1]);
     if (seg[0] === 'users') {
       const own = !!u && u.uid === seg[1];
@@ -140,6 +146,15 @@ export const pageBackend = (port, user, signInAs) => `
     savePerson: (e, d) => call('set', 'people/' + e, d), removePerson: e => call('delete', 'people/' + e),
     subscribePerson: (e, cb) => watch(() => call('get', 'people/' + e), cb),
     lookupTeam: async pid => (await call('get', 'practiceIndex/' + pid))?.teamId || null,
+    saveTeamPoll: (t, pollId, d) => call('set', 'teams/' + t + '/polls/' + pollId, d), removeTeamPoll: (t, pollId) => call('delete', 'teams/' + t + '/polls/' + pollId),
+    loadTeamPolls: async t => (await call('list', 'teams/' + t + '/polls')).map(x => x.data),
+    savePoll: (pollId, d) => call('set', 'polls/' + pollId, d), loadPoll: pollId => call('get', 'polls/' + pollId),
+    async createPoll({ pollId, poll, answers, teamId, teamDoc }) { await call('set', 'polls/' + pollId, poll); for (const [token, a] of Object.entries(answers || {})) await call('set', 'polls/' + pollId + '/answers/' + token, a); if (teamId && teamDoc) await call('set', 'teams/' + teamId + '/polls/' + pollId, teamDoc); },
+    async removePoll(pollId, tokens) { for (const t of tokens || []) await call('delete', 'polls/' + pollId + '/answers/' + t); await call('delete', 'polls/' + pollId); },
+    savePollAnswer: async (pollId, token, d) => call('set', 'polls/' + pollId + '/answers/' + token, { ...(await call('get', 'polls/' + pollId + '/answers/' + token)), ...d }),
+    loadPollAnswer: (pollId, token) => call('get', 'polls/' + pollId + '/answers/' + token),
+    loadPollAnswers: async pollId => Object.fromEntries((await call('list', 'polls/' + pollId + '/answers')).map(x => [id(x.path), x.data])),
+    savePollIndex: (uid, d) => call('set', 'users/' + uid + '/meta/polls', d), loadPollIndex: uid => call('get', 'users/' + uid + '/meta/polls'),
     subscribeTeamPractices: (t, stages, cb) => watch(async () => (await call('list', 'teams/' + t + '/practices', { where: ['stage', stages] })).map(x => x.data), cb),
     subscribeDirect: (t, email, cb) => watch(async () => (await call('list', 'teams/' + t + '/practices', { direct: email })).map(x => x.data), cb),
     subscribePractice: (t, pid, cb) => watch(async () => { const h = await call('get', P(t, pid)); return h ? merged(t, h) : null; }, cb),

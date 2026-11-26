@@ -70,7 +70,13 @@ and chat apps; paths do not).
 
 ## 5. Redirect matrix
 
-Evaluated after sign-in state is known; while it is being determined the page shows only "Checking your sign-in…".
+Evaluated after sign-in state is known. On a device nobody has signed in on, the page shows only "Checking your
+sign-in…" while that is determined. On a returning visit the app does not wait: it opens as the account that device
+last saw signed in (`hpp.session`), from what the device kept — the person's list document, the team lists, the
+practice copies; the planner's local store — and the matrix is evaluated again when the real answer arrives. That
+answer either confirms it (nothing moves) or replaces it (signed out, another account). Nothing is read from the
+cloud on the strength of the remembered account: it only decides which of the device's own copies are shown, and
+signing out forgets it along with them.
 
 | Persona ↓ / lands on → | `/` | `/editor…` | `/coach…` | `/team…` |
 |---|---|---|---|---|

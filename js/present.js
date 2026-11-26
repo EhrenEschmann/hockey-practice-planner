@@ -1164,7 +1164,12 @@ $('#present-body').addEventListener('click', e => {
   const out = e.target.closest('[data-club-output]'); if (out) { openClubOutput(out.dataset.clubOutput, { mount: $('#present-club-body'), sheet: true }); return; }
   const pl = e.target.closest('[data-club-player]'); if (pl) { const [teamId, playerId] = pl.dataset.clubPlayer.split(':'); openProfile(teamId, playerId); return; }
   const chip = e.target.closest('[data-tab-player]'); if (chip) { $$('.tab-players .chip').forEach(x => x.classList.toggle('active', x === chip)); openProfile(screen.teamId, chip.dataset.tabPlayer, { mount: $('#tasks-mount') }); return; }
-  const a = e.target.closest('a[data-nav]'); if (!a || e.metaKey || e.ctrlKey) return;
+});
+// Links inside the team's app — the tab bar, the lists, the dashboard — change screens without a page load. Wired on the
+// whole viewer, not just its body: the tab bar sits outside the body, and a tab that reloads the page costs a full start
+// (modules, sign-in check, lists) on every tap. A modified click still opens a new tab, as a link should.
+$('#present').addEventListener('click', e => {
+  const a = e.target.closest('a[data-nav]'); if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   e.preventDefault(); navigate(a.getAttribute('href'));
 });
 

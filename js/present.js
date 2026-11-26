@@ -4,7 +4,7 @@
 import { rinkSVG, SVG_STYLE, surfaceOf, isDryland } from './rink.js';
 import { standaloneSVG } from './render.js';
 import { makeSim, isPlayer } from './sim.js';
-import { uid, practiceLabel, usDate, migrateDrill, isGame, docNoun, itemNoun, docTitle } from './store.js';
+import { uid, practiceLabel, usDate, migrateDrill, isGame, isMessage, noClock, messageFor, docNoun, itemNoun, docTitle } from './store.js';
 import { loadConfig, firebaseBackend, createSync, friendlyAuthError } from './cloud.js';
 import { drillSchedule, stageOf, publishedCopy, parseRoute, routePath, resolveRoute, byCalendar, calendarFocus, clubDoc, TASK_UNITS, weekKey, weekStart, shiftWeek, tasksForWeek, legacyWeek, normalWeek } from './access.js';
 import { PS_ELEMENTS, createPSView } from './powerskate.js';
@@ -257,11 +257,11 @@ function presentHTML(p) {
   const est = reviewEstimate(p);
   const base = startMin ?? 0; // no start time on the practice: the schedule runs from 0:00 instead of a clock time
   // Each drill's slot on the running clock — exactly when it starts and finishes (data-* feed the live "now" marker).
-  const game = isGame(p);
-  const whenHTML = (at, dur) => game ? '' : startMin != null
+  const game = isGame(p), msg = isMessage(p);
+  const whenHTML = (at, dur) => game || msg ? '' : startMin != null
     ? `<span class="pr-time" data-from="${at}" data-to="${at + dur}">${clock(at)}–${clockFull(at + dur)}</span><span class="pr-now" hidden></span>`
     : `<span class="pr-time" title="Minutes into practice — set a start time on the practice to get clock times">${at}–${at + dur} min in</span>`;
-  const minHTML = d => game ? '' : `<span class="pr-min">(${+d.duration || 0} min)</span>`;
+  const minHTML = d => game || msg ? '' : `<span class="pr-min">(${+d.duration || 0} min)</span>`;
   // One drill card (diagram, animation bar, video, rules, notes) under the given header. The goalie
   // drills linked to a drill are rendered through this too, as 🧤 cards right after their drill's.
   const card = (d, head, cls = '') => `
@@ -288,15 +288,16 @@ function presentHTML(p) {
       </section>`;
   return `
     <div class="pr-head">
+    ${msg ? `<div class="pr-kicker">📣 Video message from your coach</div>` : ''}
     <div class="pr-team">${escHtml(docTitle(p))}</div>
-    <div class="pr-meta">${escHtml(whenLabel(p, true))}</div>
-    ${p.coaches ? `<div class="pr-meta">Coaches: ${escHtml(p.coaches)}</div>` : ''}
-    <div class="pr-meta">${drills.length} ${itemNoun(p)}${drills.length === 1 ? '' : 's'}${game ? '' : ` · ${total} min`}${p.coachOnly?.count ? ` <span class="pr-coachonly" title="Part of the practice the coaches run without a diagram here">+ ${p.coachOnly.minutes} min coach-led (${p.coachOnly.count} segment${p.coachOnly.count === 1 ? '' : 's'})</span>` : ''}${startMin != null ? ` · start @ ${clockFull(startMin)}` : ''}</div>
-    <div class="pr-meta pr-review" title="${escHtml(est.detail)}">⏱ About ${est.min} min to review this plan${est.detail ? ` <span class="muted">(${escHtml(est.detail)})</span>` : ''}</div>
+    <div class="pr-meta">${msg ? `${escHtml(whenLabel(p, true))} · for ${escHtml(messageFor(p))}` : escHtml(whenLabel(p, true))}</div>
+    ${p.coaches && !msg ? `<div class="pr-meta">Coaches: ${escHtml(p.coaches)}</div>` : ''}
+    <div class="pr-meta"${msg && drills.length < 2 ? ' hidden' : ''}>${drills.length} ${itemNoun(p)}${drills.length === 1 ? '' : 's'}${game ? '' : ` · ${total} min`}${p.coachOnly?.count ? ` <span class="pr-coachonly" title="Part of the practice the coaches run without a diagram here">+ ${p.coachOnly.minutes} min coach-led (${p.coachOnly.count} segment${p.coachOnly.count === 1 ? '' : 's'})</span>` : ''}${startMin != null ? ` · start @ ${clockFull(startMin)}` : ''}</div>
+    <div class="pr-meta pr-review" title="${escHtml(est.detail)}">⏱ About ${est.min} min to ${msg ? 'watch' : 'review this plan'}${est.detail ? ` <span class="muted">(${escHtml(est.detail)})</span>` : ''}</div>
     </div>
     ${drills.map(d => {
       const s = sch.byId.get(d.id), at = base + (d.at != null ? d.at : s.at), dur = s.dur; // `d.at`: the team's copy keeps the slot of a coaches-only drill left out before this one
-      const head = `<b>${s.label}. ${escHtml(d.name)}</b>${minHTML(d)}${whenHTML(at, dur)}${s.mates > 1 ? '<span class="pr-side" title="Two lines run at once — players switch when they are done">⇄ side by side</span>' : ''}`;
+      const head = `<b>${msg && drills.length < 2 ? '' : `${s.label}. `}${escHtml(d.name)}</b>${minHTML(d)}${whenHTML(at, dur)}${s.mates > 1 ? '<span class="pr-side" title="Two lines run at once — players switch when they are done">⇄ side by side</span>' : ''}`;
       // The drill's linked goalie drills: full cards of their own (animation, voice, video), right after it.
       const goalies = goalieDrillsOf(p, d).map(g =>
         card(g, `<b>🧤 ${escHtml(g.name)}</b><span class="pr-min">goalies · during ${s.label}. ${escHtml(d.name)}</span>`, ' pr-goalie-drill')).join('');
@@ -313,9 +314,9 @@ function presentHTML(p) {
         <div class="pr-text">${d.notes ? `<pre>${escHtml(d.notes)}</pre>` : ''}${goalieNotesHTML(d)}${coachNotesHTML(d)}${fbBtn(d.id)}</div>
       </section>` + goalies;
       }
-      return card(d, head) + goalies;
+      return card(d, head, msg && drills.length < 2 && d.name === docTitle(p) ? ' pr-solo' : '') + goalies;
     }).join('')}
-    <section class="pr-drill pr-dismissal">
+    ${msg ? '' : `<section class="pr-drill pr-dismissal">
       <header><b>* ${game ? 'Game time' : 'Dismissal'}</b>${game ? '' : startMin != null ? `<span class="pr-time">${clockFull(startMin + total)}</span>` : `<span class="pr-time">${total} min in</span>`}</header>
       <div class="pr-react">
         <div class="pr-react-q">${game ? 'How was the game?' : 'How was practice?'}</div>
@@ -323,7 +324,7 @@ function presentHTML(p) {
         <div class="pr-react-note muted small"></div>
       </div>
       ${feedbackOn ? `<div class="pr-text">${fbBtn('overall').replace('💬 Feedback', '💬 Overall feedback')}</div>` : ''}
-    </section>`;
+    </section>`}`;
 }
 
 /** The stations' titles and constraints under a drill card, with a button that reads them out in order. */
@@ -361,6 +362,10 @@ function presentDoc(p) {
   // a live update while viewing keeps the coach on the drill they were looking at.
   if (presentShownId !== p.id) { presentShownId = p.id; presentIndex = drillNowIndex(p); }
   presentPractice = p;
+  if (isMessage(p)) { // opened: no longer new on this device — and its tab is the lit one, however the link was reached
+    markMessageSeen(p.id);
+    if (!$('#present-tabs').hidden && screen?.teamId) paintTabs(presentAudience, screen.teamId, 'messages');
+  }
   showDrill(presentIndex);
   wireReactions(p);
   wireVideos(p);
@@ -791,7 +796,7 @@ function refreshScreen() {
   applyPresentMode();
   // The tab bar stays up throughout the team's app — the home tabs and inside a practice or game alike — whenever a team is in hand.
   if (r.screen === 'list' && r.teamId) paintTabs(r.as, r.teamId, r.tab || (r.as === 'coach' ? 'dashboard' : 'practice'));
-  else if (r.screen === 'practice' && r.teamId && ['coach', 'team', 'planner'].includes(who.persona)) paintTabs(r.as, r.teamId, practiceItems(r.as).find(x => x.pid === r.pid)?.kind === 'game' ? 'games' : 'practice');
+  else if (r.screen === 'practice' && r.teamId && ['coach', 'team', 'planner'].includes(who.persona)) paintTabs(r.as, r.teamId, tabOfKind(practiceItems(r.as).find(x => x.pid === r.pid)?.kind));
   else $('#present-tabs').hidden = true;
   const offlineMsg = `Couldn't connect. Check your internet connection — a content blocker or a filtered Wi-Fi network can also stop it — then try again.${cloudBootError ? ` (${cloudBootError})` : ''}`;
   $('#ask-screen').hidden = r.screen !== 'ask';
@@ -898,23 +903,38 @@ function watchTeamList(teamId) {
   const rec = { role, items: [], ready: false, error: null, unsub: null };
   try { rec.items = JSON.parse(localStorage.getItem(teamListKey(teamId)) || '[]').filter(x => x.role === role); } catch { /* fine */ }
   teamLists.set(teamId, rec);
-  rec.unsub = cloudBackend.subscribeTeamPractices(teamId, role === 'coach' ? ['coaches', 'team'] : ['team'], (heads, err) => {
-    if (err) { rec.ready = true; rec.error = err; refreshScreen(); return; }
-    rec.items = (heads || []).filter(h => !h.shareOnly).map(h => ({ pid: h.id, role, stage: h.stage, team: h.team || '', teamId, date: h.date || '', time: h.time || '', drillCount: h.drillCount || 0, minutes: h.minutes || 0, drillNames: h.drillNames || [], ...(h.surface === 'dryland' ? { surface: 'dryland' } : {}), ...(h.kind === 'game' ? { kind: 'game', opponent: h.opponent || '' } : {}) }));
-    rec.ready = true; rec.error = null;
+  const item = h => ({ pid: h.id, role, stage: h.stage, team: h.team || '', teamId, date: h.date || '', time: h.time || '', drillCount: h.drillCount || 0, minutes: h.minutes || 0, drillNames: h.drillNames || [], ...(h.surface === 'dryland' ? { surface: 'dryland' } : {}), ...(h.kind === 'game' ? { kind: 'game', opponent: h.opponent || '' } : {}), ...(h.kind === 'message' ? { kind: 'message', title: h.title || '', to: h.to || [], sentAt: h.sentTeamAt || h.sentCoachesAt || 0 } : {}) });
+  let listed = null; // the team's list
+  let direct = role === 'team' ? rec.items.filter(x => x.kind === 'message' && x.stage === 'coaches') : []; // what was sent to this family by name: last visit's, until the live answer lands (the two lists arrive apart)
+  const publish = () => {
+    rec.items = [...(listed || []), ...direct.filter(x => !(listed || []).some(y => y.pid === x.pid))];
     try { localStorage.setItem(teamListKey(teamId), JSON.stringify(rec.items)); } catch { /* fine */ } // the list from the last visit: the rink has no signal
     refreshScreen();
+  };
+  const u1 = cloudBackend.subscribeTeamPractices(teamId, role === 'coach' ? ['coaches', 'team'] : ['team'], (heads, err) => {
+    if (err) { rec.ready = true; rec.error = err; refreshScreen(); return; }
+    listed = (heads || []).filter(h => !h.shareOnly).map(item);
+    rec.ready = true; rec.error = null;
+    publish();
   });
+  // A family also gets the video messages addressed to its own players (a coach's list already carries every one).
+  // A refusal or an old backend only means no such list: the messages still open from their links.
+  const me = String(cloudSync.user.email || '').toLowerCase();
+  const u2 = role === 'team' && me && cloudBackend.subscribeDirect
+    ? cloudBackend.subscribeDirect(teamId, me, (heads, err) => { direct = err ? [] : (heads || []).filter(h => h.kind === 'message').map(item); if (listed) publish(); })
+    : null;
+  rec.unsub = () => { u1?.(); u2?.(); };
 }
 /** The practices this person can open on /coach or /team: { pid, role, team, teamId, date, time }. The planner previewing one practice (`all`) can step through drafts too. */
 function practiceItems(as) {
   if (who.persona === 'planner') {
     // The coach view is where the planner previews: drafts are listed there (marked), as a coach will see them once sent out. The team view shows only what the team has.
     return store.live.filter(p => as === 'team' ? stageOf(p) === 'team' : true)
-      .map(p => { const ds = (p.drills || []).filter(d => !d.hidden && !d.goalieFor); return { pid: p.id, role: as, stage: stageOf(p), team: p.team, teamId: p.teamId || teamOf(p)?.id || '', date: p.date, time: p.time, drillCount: ds.length, minutes: drillSchedule(ds).total, drillNames: ds.map(d => d.name || ''), ...(isDryland(p) ? { surface: 'dryland' } : {}), ...(isGame(p) ? { kind: 'game', opponent: p.opponent || '' } : {}) }; });
+      .map(p => { const ds = (p.drills || []).filter(d => !d.hidden && !d.goalieFor); return { pid: p.id, role: as, stage: stageOf(p), team: p.team, teamId: p.teamId || teamOf(p)?.id || '', date: p.date, time: p.time, drillCount: ds.length, minutes: drillSchedule(ds).total, drillNames: ds.map(d => d.name || ''), ...(isDryland(p) ? { surface: 'dryland' } : {}), ...(isGame(p) ? { kind: 'game', opponent: p.opponent || '' } : {}), ...(isMessage(p) ? { kind: 'message', title: p.title || '', to: p.to || [], sentAt: p.sentTeamAt || p.sentCoachesAt || 0 } : {}) }; });
   }
   return [...teamLists.values()].flatMap(r => r.items);
 }
+const tabOfKind = kind => (kind === 'game' ? 'games' : kind === 'message' ? 'messages' : 'practice');
 const itemPath = (as, x) => routePath({ view: as === 'coach' && x.role === 'coach' ? 'coach' : 'team', teamId: x.teamId || null, pid: x.pid }); // a coach's parent-only practices open as the team sees them
 const teamName = id => (who.teams || []).find(t => t.id === id)?.name || '';
 
@@ -928,7 +948,7 @@ function paintWhen() {
   const p = showingPractice ? presentPractice : null;
   const bar = $('#present-when'), warn = $('#present-warn'), sel = $('#when-select');
   const was = `${bar.hidden}${warn.hidden}`;
-  if (!p) { bar.hidden = true; warn.hidden = true; whenTarget = null; }
+  if (!p || isMessage(p)) { bar.hidden = true; warn.hidden = true; whenTarget = null; } // a video message is not on the calendar: no switcher, no "older practice" banner
   else {
     // The dropdown lists exactly what has been released to this person: as a coach, every practice and game sent to
     // the coaches or the team; as a team member, only those released to the team. Never a draft. All teams, so an old
@@ -936,7 +956,7 @@ function paintWhen() {
     // the next, else the most recent) whenever that is not the one on screen.
     const tid = p.teamId || screen?.teamId || null; // the practice's team: the bar switches within it
     if (tid) watchTeamList(tid);
-    const items = practiceItems(presentAudience).filter(x => (x.stage === 'team' || (x.stage === 'coaches' && presentAudience === 'coach') || (x.stage === 'draft' && who.persona === 'planner' && presentAudience === 'coach')) && (!tid || x.teamId === tid)).sort(byCalendar);
+    const items = practiceItems(presentAudience).filter(x => (x.stage === 'team' || (x.stage === 'coaches' && presentAudience === 'coach') || (x.stage === 'draft' && who.persona === 'planner' && presentAudience === 'coach')) && (!tid || x.teamId === tid) && x.kind !== 'message').sort(byCalendar);
     const listed = items.some(x => x.pid === p.id);
     const today = todayISO();
     const teams = new Set(items.map(x => String(x.team || '').trim().toLowerCase()));
@@ -975,16 +995,33 @@ function showTeams(r) {
   $('#present-scroll').scrollTop = 0;
 }
 /** A team's home, as an app: Practice (the one the calendar points at, then the rest), Tasks (a club team's week) and Games (notes). */
-const LIST_TAB_DEFS = [['dashboard', 'Dashboard', 'dashboard'], ['practice', 'Practice', 'calendar'], ['tasks', 'Tasks', 'tasks'], ['games', 'Games', 'games'], ['questions', 'Survey', 'notes']]; // Dashboard: coaches only
+const LIST_TAB_DEFS = [['dashboard', 'Dashboard', 'dashboard'], ['practice', 'Practice', 'calendar'], ['tasks', 'Tasks', 'tasks'], ['games', 'Games', 'games'], ['messages', 'Messages', 'video'], ['questions', 'Survey', 'notes']]; // Dashboard: coaches only
 let listKey = null; // which home is on screen, so a repaint doesn't wipe the Tasks tab while someone types
 /** The bottom tab bar: Dashboard (coaches) · Practice · Tasks (club teams) · Games — `tab` is the lit one. */
 function paintTabs(as, teamId, tab) {
   const club = clubsFor().some(c => c.id === teamId);
-  const html = LIST_TAB_DEFS.filter(([k]) => (k !== 'tasks' || club) && (k !== 'dashboard' || as === 'coach')).map(([k, label, ic]) => `<a class="pr-tab${k === tab ? ' active' : ''}" href="${routePath({ view: as, teamId, tab: k })}" data-nav>${icon(ic)}<span>${label}</span></a>`).join('');
+  const fresh = unseenMessages(as, teamId).length; // video messages not opened on this device yet: a count on their tab
+  const html = LIST_TAB_DEFS.filter(([k]) => (k !== 'tasks' || club) && (k !== 'dashboard' || as === 'coach')).map(([k, label, ic]) => `<a class="pr-tab${k === tab ? ' active' : ''}" href="${routePath({ view: as, teamId, tab: k })}" data-nav>${icon(ic)}<span>${label}</span>${k === 'messages' && fresh ? `<i class="pr-tab-badge">${fresh}</i>` : ''}</a>`).join('');
   const bar = $('#present-tabs');
   if (bar.innerHTML !== html) bar.innerHTML = html;
   bar.hidden = false;
 }
+// ----- video messages: which ones this device has opened (the rest are "new") -----
+const SEEN_KEY = 'hpp.msgseen';
+function seenMessages() { try { return new Set(JSON.parse(localStorage.getItem(SEEN_KEY) || '[]')); } catch { return new Set(); } }
+function markMessageSeen(pid) {
+  const seen = seenMessages(); if (seen.has(pid)) return;
+  seen.add(pid);
+  try { localStorage.setItem(SEEN_KEY, JSON.stringify([...seen].slice(-300))); } catch { /* fine */ }
+}
+/** The sent video messages on this person's list for one team, newest first. */
+const messageItems = (as, teamId) => practiceItems(as).filter(x => x.kind === 'message' && (!teamId || x.teamId === teamId))
+  .sort((a, b) => (b.sentAt || 0) - (a.sentAt || 0) || byCalendar(b, a));
+/** Those among them not yet opened here. The planner made them: nothing is new to the planner. */
+const unseenMessages = (as, teamId) => { if (who.persona === 'planner') return []; const seen = seenMessages(); return messageItems(as, teamId).filter(x => x.stage !== 'draft' && !seen.has(x.pid)); };
+const messageRow = (as, x, fresh) => `<a class="pl-item pl-msg${fresh ? ' pl-msg-new' : ''}" href="${itemPath(as, x)}" data-nav>
+      <b>📣 ${escHtml(x.title || 'Video message')}${draftBadge(x)}${fresh ? '<span class="pl-new">new</span>' : ''}</b>
+      <span>${escHtml(dayDate(x.date, true))} · for ${escHtml(messageFor(x))}</span></a>`;
 const draftBadge = x => x.stage === 'draft' ? '<span class="pl-draft" title="Only you see this: it has not been sent to the coaches yet">draft</span>' : ''; // the planner's coach view lists drafts
 function showList(r) {
   ensureLatestViewer();
@@ -1014,9 +1051,15 @@ function showList(r) {
     const grow = x => `<a class="pl-item pl-game" href="${itemPath(as, x)}" data-nav><b>${escHtml(docTitle(x))}${draftBadge(x)}</b><span>${escHtml(whenLabel(x, true))}${x.date === today ? ' · today' : ''}</span>
       ${x.drillNames?.length ? `<ul class="pl-points">${x.drillNames.map(n => `<li>${escHtml(n || 'Coaching point')}</li>`).join('')}</ul>` : ''}</a>`;
     html = games.length ? `<h2>Game notes</h2>${games.map(grow).join('')}` : empty || '<p class="muted">No game notes yet — they show up here once your coach sends a game out.</p>';
+  } else if (tab === 'messages') {
+    // Video messages from the coach — to the whole team, or to this family's own player — newest first.
+    const fresh = new Set(unseenMessages(as, r.teamId).map(x => x.pid));
+    const msgs = messageItems(as, r.teamId);
+    html = msgs.length ? `<h2>Video messages</h2>${msgs.map(x => messageRow(as, x, fresh.has(x.pid))).join('')}` : empty || '<p class="muted">No video messages yet — they show up here when your coach sends one to the team or to your player.</p>';
   } else {
     // The practice the calendar points at (today's, else the next, else the most recent) up top; the rest below it.
-    const practices = all.filter(x => x.kind !== 'game');
+    const practices = all.filter(x => x.kind !== 'game' && x.kind !== 'message');
+    const news = unseenMessages(as, r.teamId); // a video message nobody here has opened yet is flagged above the practices
     const focus = practices.length ? calendarFocus(practices, today) : null;
     const rest = practices.filter(x => x !== focus);
     const upcoming = rest.filter(x => (x.date || '') >= today).sort(byCalendar), past = rest.filter(x => (x.date || '') < today).sort(byCalendar).reverse();
@@ -1025,7 +1068,7 @@ function showList(r) {
       <b>${escHtml(whenLabel(focus, true))}</b>
       <span>${focus.drillCount || 0} drill${focus.drillCount === 1 ? '' : 's'}${focus.minutes ? ` · ${focus.minutes} min` : ''}</span>
       <em>Open ▶</em></a>` : '';
-    html = `${hero}${!practices.length ? (empty || '<p class="muted">Nothing here yet — practices show up once your coach sends them out.</p>') : ''}
+    html = `${news.length ? `<h2>New from your coach</h2>${news.map(x => messageRow(as, x, true)).join('')}` : ''}${hero}${!practices.length ? (empty || '<p class="muted">Nothing here yet — practices show up once your coach sends them out.</p>') : ''}
       ${upcoming.length ? `<h2>Upcoming</h2>${upcoming.map(row).join('')}` : ''}
       ${past.length ? `<h2>Earlier</h2>${past.map(row).join('')}` : ''}`;
   }
@@ -1058,7 +1101,7 @@ function loadDashboard(teamId, week) {
 }
 function dashboardHTML(r, all, club, today) {
   const as = r.as, bar = pct => `<div class="dash-bar"><i class="${pct >= 1 ? '' : pct > 0 ? 'part' : 'none'}" style="width:${Math.round(pct * 100)}%"></i></div>`;
-  const items = [...all].sort(byCalendar);
+  const items = all.filter(x => x.kind !== 'message').sort(byCalendar);
   const focus = items.length ? calendarFocus(items, today) : null;
   const practices = items.filter(x => x.kind !== 'game'), games = items.filter(x => x.kind === 'game');
   const past = practices.filter(x => (x.date || '') < today), upcoming = items.filter(x => (x.date || '') >= today && x !== focus);
@@ -1098,7 +1141,7 @@ function dashboardHTML(r, all, club, today) {
   }
   const row = x => `<a class="pl-item" href="${itemPath(as, x)}" data-nav><b>${escHtml(docTitle(x))}</b><span>${escHtml(whenLabel(x, true))}</span>${draftBadge(x)}${x.date === today ? '<span class="pl-today">today</span>' : ''}</a>`;
   const next = upcoming.length ? `<h2>Up next</h2>${upcoming.slice(0, 3).map(row).join('')}` : '';
-  const more = `<a class="dash-link" href="${routePath({ view: as, teamId: r.teamId, tab: 'practice' })}" data-nav>All practices →</a>${games.length ? ` · <a class="dash-link" href="${routePath({ view: as, teamId: r.teamId, tab: 'games' })}" data-nav>Game notes →</a>` : ''}`;
+  const more = `<a class="dash-link" href="${routePath({ view: as, teamId: r.teamId, tab: 'practice' })}" data-nav>All practices →</a>${games.length ? ` · <a class="dash-link" href="${routePath({ view: as, teamId: r.teamId, tab: 'games' })}" data-nav>Game notes →</a>` : ''}${all.some(x => x.kind === 'message') ? ` · <a class="dash-link" href="${routePath({ view: as, teamId: r.teamId, tab: 'messages' })}" data-nav>Video messages →</a>` : ''}`;
   return `${hero}${cards}${tasks}${next}<p>${more}</p>`;
 }
 /**
@@ -1667,6 +1710,7 @@ function showDrill(i) {
   const cards = presentCards();
   if (!cards.length) return;
   presentIndex = Math.max(0, Math.min(cards.length - 1, i));
+  if (presentMode === 'focus' && showingPractice) $('#present-nav').hidden = cards.length < 2; // a single card (a one-scene video message): nothing to page through
   if (cards[presentIndex]?.classList.contains('current') === false) stopReading(); // moving to another drill
   cards.forEach((c, k) => {
     const cur = k === presentIndex;
@@ -1679,7 +1723,7 @@ function showDrill(i) {
   const nameOf = c => c.querySelector('header b')?.textContent || '';
   $('.pr-nav-count').textContent = `${presentIndex + 1} / ${cards.length}`;
   const next = cards[presentIndex + 1];
-  $('.pr-nav-next').textContent = next ? `Next: ${nameOf(next)}` : `End of ${isGame(presentPractice) ? 'game plan' : 'practice'}`;
+  $('.pr-nav-next').textContent = next ? `Next: ${nameOf(next)}` : `End of ${isGame(presentPractice) ? 'game plan' : isMessage(presentPractice) ? 'message' : 'practice'}`;
   $('#present-prev').disabled = presentIndex === 0;
   $('#present-next').disabled = presentIndex === cards.length - 1;
   if (presentMode === 'focus') $('#present-scroll').scrollTop = 0;
@@ -2003,6 +2047,8 @@ $('#viewlog-clear').addEventListener('click', async () => {
 $('#btn-share-link').addEventListener('click', e => copyShareLink(e.currentTarget, 'coach'));
 $('#btn-share-team-link').addEventListener('click', e => copyShareLink(e.currentTarget, 'team'));
 $('#btn-share-open-link').addEventListener('click', e => copyShareLink(e.currentTarget, 'team')); // the public link is the team view
+$('#btn-msg-link').addEventListener('click', e => copyShareLink(e.currentTarget, 'team')); // a video message has one link: who may open it is the addressing, not the link
+$('#btn-msg-open').addEventListener('click', () => openPresentation('team'));
 $('#practice-open').addEventListener('change', e => {
   const on = e.target.checked;
   editorApi.commit?.(() => { if (on) store.practice.open = true; else delete store.practice.open; });

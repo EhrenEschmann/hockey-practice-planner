@@ -8,17 +8,25 @@ const UNDO_LIMIT = 100;
 export const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
 
 /**
- * Two kinds of document share everything (drills, sharing, presentation): a practice, and a game — game-prep
- * material whose "drills" are coaching points. `kind` is absent on a practice; a game has kind 'game' and an opponent.
+ * Three kinds of document share everything (drills, sharing, presentation): a practice; a game — game-prep
+ * material whose "drills" are coaching points; and a video message — something the coach draws on the ice and
+ * talks over, sent to the whole team or to chosen players. `kind` is absent on a practice; a game has kind 'game'
+ * and an opponent; a message has kind 'message', a `title`, and (when it is for chosen players) `to`: [{ id, name }].
  */
 export const isGame = p => p?.kind === 'game';
-export const docNoun = p => (isGame(p) ? 'game' : 'practice');
-export const itemNoun = p => (isGame(p) ? 'coaching point' : 'drill');
-/** The document's name: the team, or for a game "Team vs Opponent". Works on inbox cards too (they carry the same fields). */
-export const docTitle = p => (isGame(p) ? `${p.team || 'Game'} vs ${p.opponent || '?'}` : `${p.team || 'Practice'}${p.surface === 'dryland' ? ' · Dryland' : ''}`);
+export const isMessage = p => p?.kind === 'message';
+/** No running clock: a game's coaching points and a message's scenes are gone through in order, not timed. */
+export const noClock = p => isGame(p) || isMessage(p);
+export const docNoun = p => (isGame(p) ? 'game' : isMessage(p) ? 'video message' : 'practice');
+export const itemNoun = p => (isGame(p) ? 'coaching point' : isMessage(p) ? 'scene' : 'drill');
+/** The document's name: the team, for a game "Team vs Opponent", for a message its title. Works on inbox cards too (they carry the same fields). */
+export const docTitle = p => (isGame(p) ? `${p.team || 'Game'} vs ${p.opponent || '?'}` : isMessage(p) ? (p.title || 'Video message') : `${p.team || 'Practice'}${p.surface === 'dryland' ? ' · Dryland' : ''}`);
+/** Who a message is for, in words: "Sam & Alex", or "the whole team". */
+export const messageFor = p => (p?.to?.length ? p.to.map(x => x.name || 'a player').join(' & ') : 'the whole team');
 
 export function newDrill(n = 1, kind = null) {
   if (kind === 'game') return newCoachingPoint(n);
+  if (kind === 'message') return { id: uid(), name: `Scene ${n}`, duration: 0, notes: '', view: { ...VIEWS.full }, objects: [] }; // the whole sheet: a message is designed full size
   // Drills start with clean ice — add nets with the Net tool (N) where the drill needs them.
   return { id: uid(), name: `Drill ${n}`, duration: 10, notes: '', view: { ...VIEWS.full }, objects: [] };
 }
@@ -43,6 +51,10 @@ export function newPractice(team = '', kind = null, opponent = '', teamId = null
   const base = { id: uid(), team, ...(teamId ? { teamId } : {}), ...(surface === 'dryland' ? { surface } : {}), date: new Date().toISOString().slice(0, 10), drills: [newDrill(1, kind)] };
   return kind === 'game' ? { ...base, kind: 'game', opponent } : base;
 }
+/** A video message: one scene on the full sheet to draw on and talk over, addressed (while a draft) to the whole team. */
+export function newMessage(team = '', teamId = null, title = '') {
+  return { id: uid(), team, ...(teamId ? { teamId } : {}), kind: 'message', title, date: new Date().toISOString().slice(0, 10), drills: [{ ...newDrill(1, 'message'), name: title || 'Scene 1' }] };
+}
 
 /** How a practice is shown anywhere it needs a label. */
 /** Dates are shown US style, mm/dd/yyyy (stored as yyyy-mm-dd, which sorts). */
@@ -60,7 +72,7 @@ export function parseUsDate(s) {
   const iso = `${y}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
   return new Date(iso + 'T12:00').getDate() === dd ? iso : null; // rejects 02/30 and friends
 }
-export function practiceLabel(p) { return `${isGame(p) ? docTitle(p) : (p.team || 'No team')} — ${usDate(p.date) || 'no date'}`; }
+export function practiceLabel(p) { return `${isMessage(p) ? `📣 ${docTitle(p)}` : isGame(p) ? docTitle(p) : (p.team || 'No team')} — ${usDate(p.date) || 'no date'}`; }
 
 /**
  * Skaters can share a route: a skater with `follow` skates another skater's path. The route is

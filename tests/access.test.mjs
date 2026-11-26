@@ -147,3 +147,42 @@ console.log('access.js club: all assertions passed');
   assert.deepEqual(team.drills.map(d => d.at), [0, 0, 10], 'the team copy times side-by-side drills together');
 }
 console.log('access.js schedule: all assertions passed');
+
+// ---- video messages: a third kind of document, addressed to the whole team or to chosen players
+{
+  const { messageAddress } = await import('../js/access.js');
+  const { newMessage, isMessage, noClock, messageFor } = await import('../js/store.js');
+  const roster = { teams: [{ id: 't1', name: 'Mites', coaches: [{ email: 'Coach@x.com' }], players: [
+    { id: 'pl1', name: 'Sam', contacts: [{ email: 'Pat@x.com' }, { email: 'gran@x.com' }] }, { id: 'pl2', name: 'Alex', contacts: [{ email: 'olly@x.com' }] }, { id: 'pl3', name: 'Zoe', contacts: [] }] }] };
+  const t = roster.teams[0];
+  const m = newMessage('Mites', 't1', 'Breakout');
+  assert.ok(isMessage(m) && noClock(m) && !isGame(m));
+  assert.equal(docNoun(m), 'video message'); assert.equal(itemNoun(m), 'scene'); assert.equal(docTitle(m), 'Breakout');
+  assert.equal(practiceLabel(m).startsWith('📣 Breakout — '), true);
+  assert.equal(m.drills.length, 1); assert.equal(m.drills[0].name, 'Breakout'); assert.equal(m.drills[0].duration, 0);
+  assert.deepEqual(m.drills[0].view, newDrill(1).view, 'a scene is the full sheet');
+  assert.equal(newDrill(2, 'message').name, 'Scene 2');
+  // the whole team: released like a practice, nobody named
+  assert.deepEqual(messageAddress(t, []), { stage: 'team', to: null, sharedWith: [], missing: [] });
+  assert.equal(messageFor(m), 'the whole team');
+  // chosen players: their families' emails (lowercased, deduped), and who has none
+  const a = messageAddress(t, ['pl1', 'pl3', 'gone']);
+  assert.equal(a.stage, 'coaches');
+  assert.deepEqual(a.to, [{ id: 'pl1', name: 'Sam' }, { id: 'pl3', name: 'Zoe' }]);
+  assert.deepEqual(a.sharedWith, ['pat@x.com', 'gran@x.com']);
+  assert.deepEqual(a.missing, ['Zoe']);
+  assert.equal(messageFor(a), 'Sam & Zoe');
+  assert.equal(messageAddress(t, ['gone']).stage, 'team', 'players no longer on the roster address nobody');
+  // the header carries what the lists and the rules need — and a message never adds minutes
+  const sent = { ...m, stage: a.stage, to: a.to, sharedWith: a.sharedWith };
+  const h = practiceHeader(sent);
+  assert.equal(h.kind, 'message'); assert.equal(h.title, 'Breakout'); assert.equal(h.stage, 'coaches'); assert.equal(h.minutes, 0);
+  assert.deepEqual(h.to, a.to); assert.deepEqual(h.sharedWith, a.sharedWith);
+  // what a family downloads keeps the title and who it is for, never the email list
+  const copy = publishedCopy(sent, 'own', 'team');
+  assert.equal(copy.title, 'Breakout'); assert.deepEqual(copy.to, a.to); assert.equal(copy.sharedWith, undefined);
+  // the Messages tab is a tab, not a practice id
+  assert.deepEqual(at('/team/t1/messages'), { view: 'team', teamId: 't1', pid: null, did: null, tab: 'messages' });
+  assert.equal(routePath({ view: 'team', teamId: 't1', tab: 'messages' }), '/team/t1/messages');
+  console.log('access.js video messages: all assertions passed');
+}

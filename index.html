@@ -32,17 +32,18 @@
       <button id="plist-more" class="small-link" hidden></button>
       <button id="plist-trash-toggle" class="small-link" hidden title="Deleted practices and games: restore one, or delete it for good"></button>
       <div id="plist-trash" hidden></div>
-      <div class="row plist-new"><button id="plist-create" class="primary">＋ Create practice</button><button id="plist-create-dryland" title="An off-ice practice: the same drills and tools on a gym floor instead of the rink">＋ Dryland</button><button id="plist-create-game" title="Game-prep material: coaching points on a half-ice rink (nets and dividing boards in place), shared with the coaches and the team like a practice">＋ Create game</button></div>
+      <div class="row plist-new"><button id="plist-create" class="primary">＋ Create practice</button><button id="plist-create-dryland" title="An off-ice practice: the same drills and tools on a gym floor instead of the rink">＋ Dryland</button><button id="plist-create-game" title="Game-prep material: coaching points on a half-ice rink (nets and dividing boards in place), shared with the coaches and the team like a practice">＋ Create game</button><button id="plist-create-message" title="A video message: draw it on the full sheet, record your voice over it, and send it to the whole team or to chosen players">＋ Video message</button></div>
       <form id="plist-form" hidden>
         <h3 id="plist-form-title">New practice</h3>
         <label class="field"><span>Team</span><select id="new-team" required></select></label>
         <label class="field" id="new-opponent-wrap" hidden><span>Opponent</span><input id="new-opponent" placeholder="Who we play" autocomplete="off"></label>
-        <label class="field"><span>Date</span><span class="datewrap">
+        <label class="field" id="new-title-wrap" hidden><span>Title</span><input id="new-title" placeholder="e.g. Breakout: where the wingers go" autocomplete="off" maxlength="120"></label>
+        <label class="field" id="new-date-wrap"><span>Date</span><span class="datewrap">
           <input id="new-date" type="text" inputmode="numeric" placeholder="MM/DD/YYYY" autocomplete="off" required>
           <button type="button" class="datepick" title="Pick from calendar" data-icon="calendar"></button>
           <input type="date" class="datepick-native" tabindex="-1" aria-hidden="true">
         </span></label>
-        <label class="field"><span id="new-time-label">Start time</span><input id="new-time" type="time" required></label>
+        <label class="field" id="new-time-wrap"><span id="new-time-label">Start time</span><input id="new-time" type="time" required></label>
         <div class="row"><button type="submit" class="primary">Create</button><button type="button" id="plist-cancel">Cancel</button></div>
       </form>
     </div>
@@ -53,26 +54,33 @@
       <h3 id="practice-pop-title">Current practice</h3>
       <label class="field"><span>Team</span><select id="practice-team" title="Which team this practice is for — the roster under 👥 Team decides who can open it"></select></label>
       <label class="field" id="practice-opponent-wrap" hidden><span>Opponent</span><input id="practice-opponent" placeholder="Who we play" autocomplete="off"></label>
+      <label class="field" id="practice-title-wrap" hidden><span>Title</span><input id="practice-title" placeholder="What this video is about" autocomplete="off" maxlength="120"></label>
       <label class="field" id="practice-surface-wrap"><span>Surface</span><select id="practice-surface" title="Ice: the rink. Dryland: the same drills on a gym floor — no ice markings"><option value="ice">Ice</option><option value="dryland">Dryland</option></select></label>
       <label class="field"><span>Date</span><span class="datewrap">
         <input id="practice-date" type="text" inputmode="numeric" placeholder="MM/DD/YYYY" autocomplete="off">
         <button type="button" class="datepick" title="Pick from calendar" data-icon="calendar"></button>
         <input type="date" class="datepick-native" tabindex="-1" aria-hidden="true">
       </span></label>
-      <label class="field"><span>Start time</span><input id="practice-time" type="time"></label>
-      <label class="field"><span>Coaches</span><input id="practice-coaches" placeholder="e.g. Ehren, Mike, Dante"></label>
-      <h3>Sharing</h3>
+      <label class="field" id="practice-time-wrap"><span>Start time</span><input id="practice-time" type="time"></label>
+      <label class="field" id="practice-coaches-wrap"><span>Coaches</span><input id="practice-coaches" placeholder="e.g. Ehren, Mike, Dante"></label>
+      <h3 id="share-title">Sharing</h3>
       <div id="stage-box">
+        <div id="msg-to" hidden></div>
         <div id="stage-now"></div>
         <div class="row">
           <button id="btn-stage-back" title="Take this practice back a step — that audience loses access right away">← Pull back</button>
           <button id="btn-stage-next" class="primary" title="Nothing is visible to anyone until you press this">Send to coaches →</button>
         </div>
         <p id="stage-who" class="muted small"></p>
-        <label class="check" title="Anyone with the link can watch — with a Google account or as an anonymous guest — once the practice leaves Draft"><input type="checkbox" id="practice-open"> Open practice — anyone with the link</label>
+        <label class="check" title="Anyone with the link can watch — with a Google account or as an anonymous guest — once the practice leaves Draft"><input type="checkbox" id="practice-open"> <span id="practice-open-label">Open practice — anyone with the link</span></label>
         <div class="row"><button id="btn-share-open-link" hidden title="Copy the public link — anyone can open it, no roster needed">🌐 Public link</button></div>
         <p id="open-note" class="muted small"></p>
+        <div class="row" id="msg-links" hidden>
+          <button id="btn-msg-link" title="Copy this video message's link to text or email. Having the link is not enough: only the people it was sent to can open it (unless it is open to anyone with the link).">🔗 Copy link</button>
+          <button id="btn-msg-open" title="Open it in a new tab exactly as the team will see it">📺 Preview</button>
+        </div>
       </div>
+      <div id="share-practice-only">
       <label class="field"><span>Extra coach emails (beyond the roster)</span><input id="practice-emails" placeholder="guest.coach@gmail.com" spellcheck="false"></label>
       <div class="row">
         <button id="btn-share-link" title="Copy the coaches' link. Only roster coaches (and the extras above) can open it, once the practice is sent to coaches.">🔗 Coach link</button>
@@ -82,6 +90,7 @@
       <div class="row">
         <button id="btn-share-team-link" title="Copy the team's link. Only roster families (and the extras above) can open it, once the practice is released to the team.">🔗 Team link</button>
         <button id="btn-open-team" title="Open the team's view in a new tab — exactly what the team link shows">📺 Open</button>
+      </div>
       </div>
       <h3>Who has looked</h3>
       <button id="btn-views" title="The audit log: every drill view and play by the coaches and families you shared this practice with, with names and times">👁 Views log</button>
@@ -254,6 +263,7 @@
     <section id="plan" class="panel">
       <h2><span id="plan-title">Drills</span><span class="h2-side"><span id="plan-total"></span><button id="plan-pin"></button></span></h2>
       <ol id="drill-list"></ol>
+      <p id="plan-howto" class="muted small" hidden>Draw the play on the ice and give the players their paths. Then press 🎙 on the scene and record your voice over the animation — or ✏️ Talk to draw while you talk. Send it from ✎ Message.</p>
       <div class="row"><button id="btn-add-drill">+ Add drill</button><button id="btn-ai-drill" title="Describe a situation and Claude lays it out as a new drill / coaching point">✨ Describe…</button><button id="btn-library" title="Browse every drill from all of your practices and add copies to this one"><span data-icon="library"></span> From library…</button></div>
     </section>
 

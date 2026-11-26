@@ -37,9 +37,10 @@ export async function firebaseBackend(config) {
   ]);
   // Sign-in runs through Firebase's auth handler page. Served from this very site (Firebase Hosting has it at
   // /__/auth/), it is first-party, so browsers that wall off third-party storage (Safari, in-app browsers) don't
-  // lose the sign-in state halfway — the "missing initial state" error. The config's own authDomain is only used
-  // when the app is served from somewhere else (a dev server, say).
-  if (location.protocol === 'https:' && /\.(web\.app|firebaseapp\.com)$/.test(location.host)) config = { ...config, authDomain: location.host };
+  // lose the sign-in state halfway — the "missing initial state" error. That holds on every domain the site is
+  // deployed to (web.app, firebaseapp.com or a custom domain connected in Firebase Hosting); the config's own
+  // authDomain is only used on the dev server (http://localhost), which has no handler page of its own.
+  if (location.protocol === 'https:') config = { ...config, authDomain: location.host };
   const app = initializeApp(config);
   const a = auth.getAuth(app);
   // A redirect sign-in comes back here: a failure on the way (or a cancelled chooser) is reported like any other.
@@ -161,6 +162,10 @@ export async function firebaseBackend(config) {
     // ---- viewers: one team's released headers, live; one practice (header + body), live
     subscribeTeamPractices(t, stages, cb) {
       return fs.onSnapshot(fs.query(fs.collection(db, 'teams', t, 'practices'), fs.where('stage', 'in', stages)), snap => cb(snap.docs.map(d => d.data()), null), err => cb(null, err));
+    },
+    /** What was sent to this person by name (a video message for their own player): headers at 'coaches' whose `sharedWith` lists their email — the one such query the rules can prove. */
+    subscribeDirect(t, email, cb) {
+      return fs.onSnapshot(fs.query(fs.collection(db, 'teams', t, 'practices'), fs.where('stage', '==', 'coaches'), fs.where('sharedWith', 'array-contains', email)), snap => cb(snap.docs.map(d => d.data()), null), err => cb(null, err));
     },
     subscribePractice(t, pid, cb) {
       let h = undefined, b = undefined;

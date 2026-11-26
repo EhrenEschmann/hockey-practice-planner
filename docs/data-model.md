@@ -7,8 +7,8 @@ small query per team for the list, then one header + one body for the practice o
 teams/{teamId}                              { id, name, club, admins: [emails], updatedAt }     — teamDoc()
   members/{email}                           { role: 'coach' | 'family', name, playerIds }      — memberDocs(); the lookup the rules make
   players/{playerId}                        { name, contacts: [emails] }                       — playerDocs()
-  practices/{pid}                           HEADER — practiceHeader(): id, teamId, kind ('game' or absent), team, opponent, date,
-                                              time, coaches, open, sharedWith, sharedTeam, sentCoachesAt, sentTeamAt, deleted,
+  practices/{pid}                           HEADER — practiceHeader(): id, teamId, kind ('game', 'message' or absent), team, opponent,
+                                              title, to, date, time, coaches, open, sharedWith, sharedTeam, sentCoachesAt, sentTeamAt, deleted,
                                               updatedAt, owner, showPaths + stage (effective), drillNames, drillCount, minutes, hasVideo
     plan/body                               BODY — practiceBody(): { id, teamId, drills, updatedAt }   (the heavy part)
     clips/{drillId}                         a recorded intro / voice-over (one document, base64)
@@ -39,9 +39,25 @@ requests/{uid}, attempts/{uid}              access requests, and sign-ins that g
   `isMember`/`isCoach` look up `members/{email}`; `viewable(t, header)` decides by stage, `open`, `sharedWith`,
   `sharedTeam`. Tested in `tests/rules.test.mjs` against the emulator (`npm run test:rules`).
 
+## Video messages
+
+A video message is a practice document with `kind: 'message'`: a `title`, and scenes (its `drills`) drawn on the full
+sheet with the coach's voice over them (a drill's `narration`, `intro` or chalk talk — the same clips as anywhere else).
+It rides the practice stages, read differently (`messageAddress()` in `js/access.js`):
+
+- **To the whole team** — `stage: 'team'`. Every member's list query carries it; the team home shows it on the Messages tab.
+- **To chosen players** — `stage: 'coaches'`, `to: [{ id, name }]`, and `sharedWith` = those players' family emails. The
+  rules' existing `sharedWith` clause opens it to exactly those families plus the team's coaches; no other family can read
+  the header, the scenes or the clips. A family finds it with a second query, `stage == 'coaches'` and
+  `sharedWith array-contains <their email>` (`subscribeDirect`) — the one such query the rules can prove.
+- A player with no family email on the roster has nobody to sign in: `open: true` lets anyone holding the link watch.
+
+Lists keep messages out of everything calendar-shaped (the Practice tab, the dashboard, the date switcher and its
+"older practice" banner). Which messages a device has opened is local (`localStorage` `hpp.msgseen`).
+
 ## Routes
 
-`/coach/{teamId}/{pid}`, `/team/{teamId}/{pid}`, `/coach/{teamId}` and `/team/{teamId}` (lists), `/coach` and `/team`
+`/coach/{teamId}/{pid}`, `/team/{teamId}/{pid}`, `/coach/{teamId}` and `/team/{teamId}` (lists; `/messages` and the other tabs after them), `/coach` and `/team`
 (team chooser when on several teams). A link with only a practice id (older links) is resolved through `practiceIndex`.
 
 ## Migration from the account-centric layout (October 2026)

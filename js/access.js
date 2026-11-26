@@ -43,6 +43,25 @@ export function accessFor(roster, p) {
   return { stage: stageOf(p), open: !!p.open, coach, team };
 }
 
+/**
+ * A video message (kind 'message') rides the same stages as a practice, read differently:
+ *   'team'    — sent to the whole team (and its coaches), like a released practice;
+ *   'coaches' — sent to chosen players: `to` names them and `sharedWith` holds their families' emails, so the
+ *               rules open it to exactly those families plus the team's coaches — no other family can read it.
+ * This is the addressing for a given choice of players (none = the whole team).
+ */
+export function messageAddress(team, playerIds) {
+  const picked = (team?.players || []).filter(pl => pl.id && (playerIds || []).includes(pl.id));
+  if (!picked.length) return { stage: 'team', to: null, sharedWith: [], missing: [] };
+  const mails = pl => emails((pl.contacts || []).map(k => k.email));
+  return {
+    stage: 'coaches',
+    to: picked.map(pl => ({ id: pl.id, name: pl.name || '' })),
+    sharedWith: emails(picked.flatMap(mails)),
+    missing: picked.filter(pl => !mails(pl).length).map(pl => pl.name || ''), // nobody to sign in for these: they need the open link
+  };
+}
+
 /** What coaches and the team download: the practice without its access lists, stage bookkeeping or hidden drills. */
 /**
  * `as` = 'coach' (default) or 'team'. A drill marked `audience: 'coaches'` (say, three minutes of free play) is on the
@@ -105,7 +124,7 @@ export const playerDocs = t => new Map((t.players || []).filter(pl => pl.id).map
 export const teamDoc = t => ({ id: t.id, name: t.name || '', club: !!t.club, admins: emails(t.admins || []), updatedAt: t.updatedAt || 0 });
 
 // ---- a practice in the cloud: a light HEADER (lists, calendars, the rules) and a heavy BODY (the drills)
-const HEADER_FIELDS = ['id', 'teamId', 'kind', 'surface', 'team', 'opponent', 'date', 'time', 'coaches', 'open', 'shareOnly', 'sharedWith', 'sharedTeam', 'sentCoachesAt', 'sentTeamAt', 'deleted', 'updatedAt', 'owner', 'showPaths'];
+const HEADER_FIELDS = ['id', 'teamId', 'kind', 'surface', 'team', 'opponent', 'title', 'to', 'date', 'time', 'coaches', 'open', 'shareOnly', 'sharedWith', 'sharedTeam', 'sentCoachesAt', 'sentTeamAt', 'deleted', 'updatedAt', 'owner', 'showPaths'];
 /**
  * The running order. A drill flagged `withPrev` runs ALONGSIDE the drill before it — two lines side by side, the same
  * minutes, players switching when done — so the two share one slot on the clock. Returns, per drill in order,
@@ -224,7 +243,7 @@ export function calendarFocus(items, today) {
 }
 
 /** Where a URL points: { view: 'root' | 'editor' | 'coach' | 'team' | 'request' | 'unknown', pid, did, legacy }. */
-export const LIST_TABS = ['dashboard', 'practice', 'tasks', 'games', 'questions']; // the team home's tabs; the bare path is the coach's dashboard or the team's practice list
+export const LIST_TABS = ['dashboard', 'practice', 'tasks', 'games', 'messages', 'questions']; // the team home's tabs; the bare path is the coach's dashboard or the team's practice list
 export const defaultTab = view => (view === 'coach' ? 'dashboard' : 'practice');
 export function parseRoute({ pathname = '/', hash = '' } = {}) {
   let h = hash;

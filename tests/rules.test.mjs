@@ -206,5 +206,28 @@ ok('…and reads the draft', await get(COACH_B, 'teams/t1/practices/p3'), ALLOW)
 ok('…but coach A still cannot', await set(COACH_A, 'teams/t1/practices/p8', { id: 'p8', stage: 'draft' }), DENY);
 ok('an admin of one team is nobody on another', await set(COACH_B, 'teams/t2/practices/q9', { id: 'q9', stage: 'draft' }), DENY);
 
+// A video message for chosen players: stage 'coaches', the players' family emails in `sharedWith` (access.js messageAddress).
+console.log('video messages sent to chosen players');
+const queryDirect = (who, email) => fetch(`${BASE}/teams/t1:runQuery`, { method: 'POST', headers: hdr(who), body: JSON.stringify({ structuredQuery: { from: [{ collectionId: 'practices' }], where: { compositeFilter: { op: 'AND', filters: [
+  { fieldFilter: { field: { fieldPath: 'stage' }, op: 'EQUAL', value: val('coaches') } }, { fieldFilter: { field: { fieldPath: 'sharedWith' }, op: 'ARRAY_CONTAINS', value: val(email) } }] } } } }) })
+  .then(async r => ({ status: r.status, n: r.ok ? (await r.json()).filter(x => x.document).length : 0 }));
+const OTHER = token('ot', 'other@example.com');
+await set('admin', 'teams/t1/members/other@example.com', { role: 'family', name: 'Olly', playerIds: ['pl2'] });
+await set('admin', 'teams/t1/practices/m1', { id: 'm1', teamId: 't1', kind: 'message', title: 'For Sam', stage: 'coaches', sharedWith: ['parent@example.com'], to: [{ id: 'pl1', name: 'Sam' }] });
+await set('admin', 'teams/t1/practices/m1/plan/body', { id: 'm1', drills: [{ id: 'd1' }] });
+await set('admin', 'teams/t1/practices/m1/clips/d1__narration', { data: 'x' });
+ok('the family it was sent to opens it', await get(PARENT, 'teams/t1/practices/m1'), ALLOW);
+ok('…its scenes', await get(PARENT, 'teams/t1/practices/m1/plan/body'), ALLOW);
+ok('…and the coach\'s voice', await get(PARENT, 'teams/t1/practices/m1/clips/d1__narration'), ALLOW);
+ok('another family on the team cannot', await get(OTHER, 'teams/t1/practices/m1'), DENY);
+ok('…nor its scenes', await get(OTHER, 'teams/t1/practices/m1/plan/body'), DENY);
+ok('a coach of the team can', await get(COACH_A, 'teams/t1/practices/m1'), ALLOW);
+ok('the family lists what was sent to it by name', await queryDirect(PARENT, 'parent@example.com'), r => r.status === 200 && r.n === 1);
+ok('another family lists nothing', await queryDirect(OTHER, 'other@example.com'), r => r.status === 200 && r.n === 0);
+ok('nobody lists what was sent to someone else', (await queryDirect(OTHER, 'parent@example.com')).status, DENY);
+ok('a family\'s team list does not carry it', await queryIn(OTHER, 'teams/t1', 'practices', 'stage', ['team']), r => r.status === 200);
+await set('admin', 'teams/t1/practices/m1', { id: 'm1', teamId: 't1', kind: 'message', title: 'For Sam', stage: 'draft', to: [{ id: 'pl1', name: 'Sam' }] });
+ok('pulled back, the family loses it', await get(PARENT, 'teams/t1/practices/m1'), DENY);
+
 console.log(`\n${n - failed} / ${n} passed`);
 process.exit(failed ? 1 : 0);

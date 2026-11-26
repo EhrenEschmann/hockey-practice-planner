@@ -5,8 +5,8 @@ import * as G from './geometry.js';
 import { RINK, VIEWS, rinkSVG, SVG_STYLE, nearestBoardPoint, surfaceOf, isDryland } from './rink.js';
 import { renderObjects, standaloneSVG, SKATER_COLORS, skaterHex, ZONE_COLORS, ARROW_STYLES } from './render.js';
 import { makeSim, facingOf, isPlayer, skaterPoints, DEFAULT_PASS_SPEED, DEFAULT_SHOT_SPEED } from './sim.js';
-import { uid, newDrill, newPractice, practiceLabel, usDate, parseUsDate, cloneObjects, migrateDrill, syncFollowers, isGame, docNoun, itemNoun, docTitle } from './store.js';
-import { drillSchedule, STAGES, STAGE_LABELS, stageOf, accessFor, rosterTeamFor, parseRoute, routePath, byCalendar, TASK_UNITS, weekKey, weekStart, shiftWeek, migrateClubTeam } from './access.js';
+import { uid, newDrill, newPractice, newMessage, practiceLabel, usDate, parseUsDate, cloneObjects, migrateDrill, syncFollowers, isGame, isMessage, noClock, messageFor, docNoun, itemNoun, docTitle } from './store.js';
+import { drillSchedule, STAGES, STAGE_LABELS, stageOf, accessFor, messageAddress, rosterTeamFor, parseRoute, routePath, byCalendar, TASK_UNITS, weekKey, weekStart, shiftWeek, migrateClubTeam } from './access.js';
 import { PS_ELEMENTS, createPSView } from './powerskate.js';
 import { icon } from './icons.js';
 import { videoEmbed, videoPlayerHTML, probeVideoFile, transcodeVideo, blobToChunks, chunksToBlob, VIDEO_MAX_WIDTH, VIDEO_WARN_MB, estimateVideoMB } from './video.js';
@@ -1691,12 +1691,12 @@ function renderPracticeSelect() {
   const team = currentTeam();
   const all = store.live.filter(p => inTeam(p, team) || p.id === cur.id).sort((a, b) => byCalendar(b, a)); // the current team's (the open one always shows)
   const shown = plistAll ? all : all.slice(0, PLIST_N);
-  const stName = { draft: 'draft', coaches: 'with coaches', team: 'released' };
+  const stName = { draft: 'draft', coaches: 'with coaches', team: 'released' }, msgSt = { draft: 'draft', coaches: 'sent · direct', team: 'sent · team' };
   $('#plist-items').innerHTML = shown.map(p => {
     const st = stageOf(p), fb = openFeedbackFor(p.id).length;
     return `<button class="plist-item${p.id === cur.id ? ' current' : ''}" data-pid="${p.id}" title="${escHtml(practiceLabel(p))}">
-      <b>${escHtml(isGame(p) || isDryland(p) ? docTitle(p) : (p.team || 'No team'))}</b><span class="when">${escHtml(whenLabel(p))}</span>
-      ${fb ? `<span class="fb">💬${fb}</span>` : ''}<span class="st ${st}">${stName[st]}</span></button>`;
+      <b>${escHtml(isMessage(p) ? `📣 ${docTitle(p)}` : isGame(p) || isDryland(p) ? docTitle(p) : (p.team || 'No team'))}</b><span class="when">${escHtml(whenLabel(p))}</span>
+      ${fb ? `<span class="fb">💬${fb}</span>` : ''}<span class="st ${st}">${(isMessage(p) ? msgSt : stName)[st]}</span></button>`;
   }).join('');
   const more = $('#plist-more');
   more.hidden = all.length <= PLIST_N;
@@ -1708,8 +1708,8 @@ function renderPracticeSelect() {
   tb.textContent = `${plistTrashOpen ? '▾' : '▸'} Deleted (${trash.length})`;
   $('#plist-trash').hidden = !trash.length || !plistTrashOpen;
   $('#plist-trash').innerHTML = trash.map(p => `<div class="plist-item trashed" title="Deleted ${escHtml(stamp(p.deleted))}">
-      <b>${escHtml(isGame(p) || isDryland(p) ? docTitle(p) : (p.team || 'No team'))}</b><span class="when">${escHtml(whenLabel(p))}</span>
-      <button class="small-link" data-restore="${p.id}" title="Put it back in the list (sharing resumes where it was)">↶ Restore</button>
+      <b>${escHtml(isMessage(p) ? `📣 ${docTitle(p)}` : isGame(p) || isDryland(p) ? docTitle(p) : (p.team || 'No team'))}</b><span class="when">${escHtml(whenLabel(p))}</span>
+      <button class="small-link" data-restore=""${p.id}" title="Put it back in the list (sharing resumes where it was)">↶ Restore</button>
       <button class="small-link danger-link" data-purge="${p.id}" title="Delete for good — this cannot be undone">✕ Forever</button></div>`).join('');
 }
 let plistTrashOpen = false;
@@ -1729,26 +1729,43 @@ $('#plist-items').addEventListener('click', e => {
   $('#plist-pop').hidden = true; renderAll();
 });
 $('#plist-more').addEventListener('click', () => { plistAll = !plistAll; renderPracticeSelect(); });
-let plistKind = null; // what the create form is making: null = a practice, 'dryland' = an off-ice practice, 'game' = game-prep material
+let plistKind = null; // what the create form is making: null = a practice, 'dryland' = an off-ice practice, 'game' = game-prep material, 'message' = a video message
 function openCreateForm(kind) {
   const f = $('#plist-form'), teams = store.roster.teams.map(t => t.name || '').filter(Boolean);
-  if (!teams.length) { $('#plist-pop').hidden = true; alert(`Add a team under 👥 Team first — a ${kind === 'game' ? 'game' : 'practice'} belongs to a team, and the roster is who gets it.`); openTeamMgr(); return; }
+  if (!teams.length) { $('#plist-pop').hidden = true; alert(`Add a team under 👥 Team first — a ${kind === 'game' ? 'game' : kind === 'message' ? 'video message' : 'practice'} belongs to a team, and the roster is who gets it.`); openTeamMgr(); return; }
   plistKind = kind;
   const cur = currentTeam()?.name || store.practice.team || '';
-  $('#plist-form-title').textContent = kind === 'game' ? 'New game' : kind === 'dryland' ? 'New dryland practice' : 'New practice';
+  const msg = kind === 'message'; // a message has a title instead of a date and a start time (it is dated the day it is made)
+  $('#plist-form-title').textContent = kind === 'game' ? 'New game' : kind === 'dryland' ? 'New dryland practice' : msg ? 'New video message' : 'New practice';
   $('#new-opponent-wrap').hidden = kind !== 'game'; $('#new-opponent').value = '';
+  $('#new-title-wrap').hidden = !msg; $('#new-title').value = ''; $('#new-title').required = msg;
+  $('#new-date-wrap').hidden = msg; $('#new-date').required = !msg;
+  $('#new-time-wrap').hidden = msg; $('#new-time').required = !msg;
   $('#new-time-label').textContent = kind === 'game' ? 'Game time' : 'Start time';
   $('#new-team').innerHTML = teams.map(n => `<option value="${escHtml(n)}"${n.toLowerCase() === cur.toLowerCase() ? ' selected' : ''}>${escHtml(n)}</option>`).join('');
   $('#new-date').value = usDate(todayISO()); $('#new-time').value = store.practice.time || '';
   f.hidden = false; $('.plist-new').hidden = true;
-  (kind === 'game' ? $('#new-opponent') : $('#new-date')).focus();
+  (kind === 'game' ? $('#new-opponent') : msg ? $('#new-title') : $('#new-date')).focus();
 }
 $('#plist-create').addEventListener('click', () => openCreateForm(null));
+$('#plist-create-message').addEventListener('click', () => openCreateForm('message'));
 $('#plist-create-game').addEventListener('click', () => openCreateForm('game'));
 $('#plist-create-dryland').addEventListener('click', () => openCreateForm('dryland'));
 $('#plist-cancel').addEventListener('click', () => { $('#plist-form').hidden = true; $('.plist-new').hidden = false; });
 $('#plist-form').addEventListener('submit', e => {
   e.preventDefault();
+  if (plistKind === 'message') { // a video message: a team and a title, then the full sheet to draw on
+    const team = $('#new-team').value, title = $('#new-title').value.trim();
+    if (!team || !title) return;
+    finishActive();
+    const tm = (store.roster.teams || []).find(t => (t.name || '') === team);
+    if (tm) setCurrentTeam(tm.id);
+    store.addPractice(newMessage(team, tm?.id || null, title));
+    sel = null; stopAnim();
+    $('#plist-form').hidden = true; $('.plist-new').hidden = false; $('#plist-pop').hidden = true;
+    renderAll();
+    return;
+  }
   const team = $('#new-team').value, date = parseUsDate($('#new-date').value), time = $('#new-time').value;
   $('#new-date').classList.toggle('invalid', !date);
   if (!date) { $('#new-date').focus(); return; }
@@ -1763,13 +1780,19 @@ $('#plist-form').addEventListener('submit', e => {
   renderAll();
 });
 
-const PRACTICE_FIELDS = [['#practice-team', 'team'], ['#practice-opponent', 'opponent'], ['#practice-date', 'date'], ['#practice-time', 'time'], ['#practice-coaches', 'coaches']];
+const PRACTICE_FIELDS = [['#practice-team', 'team'], ['#practice-opponent', 'opponent'], ['#practice-title', 'title'], ['#practice-date', 'date'], ['#practice-time', 'time'], ['#practice-coaches', 'coaches']];
 function renderPracticeProps() {
   const p = store.practice;
-  const game = isGame(p);
-  $('#btn-new-practice').textContent = game ? '✎ Game' : '✎ Practice';
-  $('#btn-new-practice').title = `Details of the ${docNoun(p)} that is open: team, ${game ? 'opponent, ' : ''}date, time, coaches, sharing`;
-  $('#practice-pop-title').textContent = game ? 'Current game' : 'Current practice';
+  const game = isGame(p), msg = isMessage(p);
+  $('#btn-new-practice').textContent = game ? '✎ Game' : msg ? '✎ Message' : '✎ Practice';
+  $('#btn-new-practice').title = msg ? 'Details of the video message that is open: its title, who it is for, and sending it' : `Details of the ${docNoun(p)} that is open: team, ${game ? 'opponent, ' : ''}date, time, coaches, sharing`;
+  $('#practice-pop-title').textContent = game ? 'Current game' : msg ? 'Current video message' : 'Current practice';
+  // A message has a title and an addressee instead of a start time, a coaches line and the two audience links.
+  $('#practice-title-wrap').hidden = !msg;
+  $('#practice-time-wrap').hidden = msg; $('#practice-coaches-wrap').hidden = msg;
+  $('#share-practice-only').hidden = msg; $('#msg-to').hidden = !msg; $('#msg-links').hidden = !msg;
+  $('#share-title').textContent = msg ? 'Send' : 'Sharing';
+  $('#practice-open-label').textContent = msg ? 'Anyone with the link can watch' : 'Open practice — anyone with the link';
   $('#btn-del-practice').textContent = `🗑 Delete this ${docNoun(p)}`;
   $('#btn-dup-practice').textContent = `⧉ Duplicate this ${docNoun(p)}`;
   $('#practice-opponent-wrap').hidden = !game;
@@ -1788,6 +1811,7 @@ function renderPracticeProps() {
 }
 /** Draft → out to coaches → released to the team: only these buttons release a practice; the roster says to whom. */
 function renderStage() {
+  if (isMessage(store.practice)) return renderMessageSend();
   const p = store.practice, st = stageOf(p), a = accessFor(store.roster, p), t = rosterTeamFor(store.roster, p);
   const since = ms => ms ? ` since ${stamp(ms)}` : '';
   $('#stage-now').textContent = STAGE_LABELS[st] + (st === 'coaches' ? since(p.sentCoachesAt) : st === 'team' ? since(p.sentTeamAt) : '');
@@ -1820,8 +1844,72 @@ function setStage(next) {
     if (next === 'team') p.sentTeamAt = Date.now();
   });
 }
-$('#btn-stage-next').addEventListener('click', () => setStage(STAGES[STAGES.indexOf(stageOf(store.practice)) + 1]));
-$('#btn-stage-back').addEventListener('click', () => setStage(STAGES[STAGES.indexOf(stageOf(store.practice)) - 1]));
+$('#btn-stage-next').addEventListener('click', () => isMessage(store.practice) ? sendMessage() : setStage(STAGES[STAGES.indexOf(stageOf(store.practice)) + 1]));
+$('#btn-stage-back').addEventListener('click', () => isMessage(store.practice) ? unsendMessage() : setStage(STAGES[STAGES.indexOf(stageOf(store.practice)) - 1]));
+
+// ---------- a video message's addressee: the whole team, or chosen players ----------
+// While a draft, `to` is the choice being made: absent = the whole team, an array = chosen players (possibly none
+// ticked yet). Sending turns it into the addressing the rules enforce (messageAddress): the whole team reads it at
+// stage 'team'; chosen players' families are listed in `sharedWith` at stage 'coaches', which opens it to exactly
+// them and the team's coaches. The choice is fixed while it is out — pull it back to change who gets it.
+function renderMessageSend() {
+  const p = store.practice, st = stageOf(p), sent = st !== 'draft', t = rosterTeamFor(store.roster, p), a = accessFor(store.roster, p);
+  const picking = Array.isArray(p.to), ids = new Set((p.to || []).map(x => x.id));
+  const players = (t?.players || []).filter(pl => pl.id && (pl.name || '').trim());
+  const addr = messageAddress(t, [...ids]);
+  const n = (k, word) => `${k} ${word}${k === 1 ? '' : 's'}`;
+  $('#msg-to').innerHTML = `
+    <div class="msg-to-row"><b>To</b>
+      <label class="check"><input type="radio" name="msg-to" value="team" ${picking ? '' : 'checked'} ${sent ? 'disabled' : ''}> The whole team</label>
+      <label class="check"><input type="radio" name="msg-to" value="pick" ${picking ? 'checked' : ''} ${sent ? 'disabled' : ''}> Chosen players</label></div>
+    ${picking ? `<div class="msg-players">${players.map(pl => `<label class="check"><input type="checkbox" data-msg-player="${pl.id}" ${ids.has(pl.id) ? 'checked' : ''} ${sent ? 'disabled' : ''}> ${escHtml(pl.name)}</label>`).join('') || '<span class="muted small">No players on this team yet — add them under 👥 Team.</span>'}</div>` : ''}
+    ${sent ? '<p class="muted small">Pull it back to change who gets it.</p>' : ''}`;
+  const since = ms => ms ? ` · ${stamp(ms)}` : '';
+  $('#stage-now').textContent = !sent ? 'Draft — only you' : st === 'team' ? `Sent to the whole team${since(p.sentTeamAt)}` : `Sent to ${messageFor(p)}${since(p.sentCoachesAt)}`;
+  $('#stage-now').dataset.stage = st;
+  $('#btn-stage-next').hidden = sent;
+  $('#btn-stage-next').textContent = picking ? `Send to ${ids.size ? messageFor(p) : '…'} →` : 'Send to the team →';
+  $('#btn-stage-back').hidden = !sent;
+  $('#btn-stage-back').textContent = '← Pull back';
+  $('#stage-who').textContent = !picking ? `${n(a.team.length, 'family email')} · ${a.coach.length} coach${a.coach.length === 1 ? '' : 'es'}${t ? ` — the “${t.name || 'unnamed'}” roster (👥 Team).` : ' — no team roster yet: add people under 👥 Team.'}`
+    : !ids.size ? 'Tick the players this is for. Only their families — and the team’s coaches — will be able to open it.'
+    : `${n(addr.sharedWith.length, 'family email')} for ${messageFor(p)}, plus the team’s coaches — no other family can open it.${addr.missing.length ? ` ⚠ No family email on the roster for ${addr.missing.join(', ')}: tick the box below and send them the link.` : ''}`;
+  $('#practice-open').checked = !!p.open;
+  $('#btn-share-open-link').hidden = true; // a message has one link (🔗 Copy link below)
+  $('#open-note').textContent = !p.open ? '' : !sent ? 'Will be open to anyone with the link once it is sent.' : '🌐 Open — anyone with the link can watch, with a Google account or as an anonymous guest.';
+}
+$('#msg-to').addEventListener('change', e => {
+  const p = store.practice;
+  if (!isMessage(p) || stageOf(p) !== 'draft') return;
+  if (e.target.name === 'msg-to') commit(() => { if (e.target.value === 'pick') p.to = p.to || []; else delete p.to; });
+  else if (e.target.dataset.msgPlayer) {
+    const ids = new Set((p.to || []).map(x => x.id));
+    if (e.target.checked) ids.add(e.target.dataset.msgPlayer); else ids.delete(e.target.dataset.msgPlayer);
+    commit(() => { p.to = messageAddress(rosterTeamFor(store.roster, p), [...ids]).to || []; });
+  }
+});
+function sendMessage() {
+  const p = store.practice, t = rosterTeamFor(store.roster, p), a = accessFor(store.roster, p);
+  if (!cloudSync?.user) return alert('Sign in first — a sent message is read from your cloud account.');
+  const picking = Array.isArray(p.to);
+  const addr = messageAddress(t, (p.to || []).map(x => x.id)); // from the roster as it is now: a contact added since the players were ticked counts
+  if (picking && !addr.to) return alert('Tick the players this message is for — or choose “The whole team”.');
+  const n = (k, word) => `${k} ${word}${k === 1 ? '' : 's'}`;
+  const ask = picking
+    ? `Send “${docTitle(p)}” to ${messageFor(addr)}?\n\n${n(addr.sharedWith.length, 'family email')} and the team’s coaches will be able to open it — no other family.${addr.missing.length ? `\n\n⚠ No family email on the roster for ${addr.missing.join(', ')}. Tick “anyone with the link” and send them the link, or add their email under 👥 Team and send again.` : ''}`
+    : `Send “${docTitle(p)}” to the whole team — ${n(a.team.length, 'family email')} and the coaches?`;
+  if (!confirm(ask)) return;
+  commit(() => {
+    p.stage = addr.stage;
+    if (picking) { p.to = addr.to; p.sharedWith = addr.sharedWith; p.sentCoachesAt = Date.now(); }
+    else { delete p.to; delete p.sharedWith; p.sentTeamAt = Date.now(); }
+  });
+}
+function unsendMessage() {
+  const p = store.practice;
+  if (!confirm('Pull this video message back? Everyone it was sent to loses access right away.')) return;
+  commit(() => { p.stage = 'draft'; delete p.sharedWith; });
+}
 // Extra people beyond the roster (a guest coach, a one-off skater): they get what the practice's stage gives their audience.
 const SHARE_FIELDS = [['#practice-emails', 'sharedWith'], ['#practice-team-emails', 'sharedTeam']];
 for (const [id, key] of PRACTICE_FIELDS) {
@@ -3153,13 +3241,14 @@ function renderPlan() {
   renderVideoPane();
   const sch = drillSchedule(activeDrills(p)), total = sch.total; // side-by-side drills share one slot
   const hiddenCount = p.drills.filter(d => d.hidden).length;
-  const startMin = parseStart(p), game = isGame(p);
-  $('#plan-title').textContent = game ? 'Coaching points' : 'Drills';
-  $('#btn-add-drill').textContent = game ? '+ Add coaching point' : '+ Add drill';
+  const startMin = parseStart(p), game = noClock(p), msg = isMessage(p); // `game`: no running clock — a game's coaching points and a message's scenes
+  $('#plan-title').textContent = msg ? 'Scenes' : game ? 'Coaching points' : 'Drills';
+  $('#btn-add-drill').textContent = `+ Add ${itemNoun(p)}`;
   $('#plan-total').textContent = game
-    ? `${activeDrills(p).length} coaching point${activeDrills(p).length === 1 ? '' : 's'}${hiddenCount ? ` · ${hiddenCount} hidden` : ''}`
+    ? `${activeDrills(p).length} ${itemNoun(p)}${activeDrills(p).length === 1 ? '' : 's'}${hiddenCount ? ` · ${hiddenCount} hidden` : ''}`
     : `${total} min total${startMin != null ? ` · ${clockFull(startMin)}–${clockFull(startMin + total)}` : ''}${hiddenCount ? ` · ${hiddenCount} hidden` : ''}`;
-  $('#plan-total').title = game ? 'Game prep has no running clock — coaching points are read in order' : startMin != null ? 'Set the start time in + Practice to change the clock' : 'Set a start time in + Practice to see clock times on each drill';
+  $('#plan-howto').hidden = !msg; // a message's three steps, where the scenes are
+  $('#plan-total').title = msg ? 'A video message has no running clock — its scenes play in order' : game ? 'Game prep has no running clock — coaching points are read in order' : startMin != null ? 'Set the start time in + Practice to change the clock' : 'Set a start time in + Practice to see clock times on each drill';
   // running time: where each (unhidden) drill starts — as a clock time when the practice has one, else minutes in
   const numOf = d => d.goalieFor ? '🧤' : d.hidden ? '–' : `${sch.byId.get(d.id)?.label ?? ''}.`;
   const when = d => {
@@ -3201,7 +3290,7 @@ function renderPlan() {
         </li>`;
     const notes = notesOpenFor === d.id
       ? `<li class="notes-editor"><textarea data-notes="${i}" rows="3" placeholder="Notes / coaching points…">${escHtml(d.notes || '')}</textarea>
-        ${d.goalieFor ? '' : `<div class="goalie-notes">
+        ${d.goalieFor || msg ? '' : `<div class="goalie-notes">
           <div class="muted small">🧤 Goalies — what they work on, off to the side, while this drill runs</div>
           <textarea data-goalienotes="${i}" rows="2" placeholder="e.g. Post-to-post shuffles at the far net with Coach Sam…">${escHtml(d.goalieNotes || '')}</textarea>
           <div class="row">${(gd => gd

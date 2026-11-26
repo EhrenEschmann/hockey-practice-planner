@@ -33,6 +33,7 @@ export function startFakeCloud(port) {
       const pid = seg[3];
       if (seg.length === 3 && op === 'list') { // headers: admins list all; anyone else only with a stage filter every match passes
         if (isAdmin(u, t)) return true;
+        if (data?.direct) return signedIn(u) && data.direct === email(u); // "sent to me by name": stage 'coaches' with my email in sharedWith — every match is viewable
         if (data?.where?.[0] !== 'stage' || !Array.isArray(data.where[1])) return false;
         return [...db.entries()].filter(([k, v]) => k.startsWith(`${path}/`) && k.split('/').length === 4 && data.where[1].includes(v.stage)).every(([, v]) => viewable(u, t, v));
       }
@@ -89,7 +90,7 @@ export function startFakeCloud(port) {
         const group = path.endsWith('*') ? path.slice(0, -1) : null; // "feedback*" = every feedback collection
         const match = (v, w) => !w || (Array.isArray(w[1]) ? w[1].includes(v[w[0]]) : v[w[0]] === w[1]);
         out.data = [...db.entries()].filter(([k]) => group ? k.split('/').at(-2) === group : k.startsWith(`${path}/`) && k.split('/').length === path.split('/').length + 1)
-          .filter(([, v]) => match(v, data?.where)).map(([k, v]) => ({ path: k, data: v }));
+          .filter(([, v]) => match(v, data?.where) && (!data?.direct || (v.stage === 'coaches' && (v.sharedWith || []).includes(data.direct)))).map(([k, v]) => ({ path: k, data: v }));
       }
       res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(out));
     });
@@ -140,6 +141,7 @@ export const pageBackend = (port, user, signInAs) => `
     subscribePerson: (e, cb) => watch(() => call('get', 'people/' + e), cb),
     lookupTeam: async pid => (await call('get', 'practiceIndex/' + pid))?.teamId || null,
     subscribeTeamPractices: (t, stages, cb) => watch(async () => (await call('list', 'teams/' + t + '/practices', { where: ['stage', stages] })).map(x => x.data), cb),
+    subscribeDirect: (t, email, cb) => watch(async () => (await call('list', 'teams/' + t + '/practices', { direct: email })).map(x => x.data), cb),
     subscribePractice: (t, pid, cb) => watch(async () => { const h = await call('get', P(t, pid)); return h ? merged(t, h) : null; }, cb),
     saveTasks: (t, w, d) => call('set', 'teams/' + t + '/tasks/' + w, d), removeTasks: (t, w) => call('delete', 'teams/' + t + '/tasks/' + w), loadTasks: (t, w) => call('get', 'teams/' + t + '/tasks/' + w),
     saveStat: (t, d) => call('set', 'teams/' + t + '/stats/' + d.playerId + '_' + d.week, d),

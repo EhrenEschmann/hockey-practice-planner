@@ -1561,10 +1561,10 @@ function renderAnimBar() {
   $('#anim-voice').textContent = voiceOn ? '🔊 voice' : '🔇 muted';
   $('#time-display').textContent = returning ? '↩ skating back' : anim.intro ? '🎙 intro…' : `${Math.min(anim.t, T).toFixed(1)} / ${T.toFixed(1)} s${anim.recNarr ? ' · ● recording' : anim.narr && !anim.playing ? ' · 🎙 voice…' : ''}`;
   $('#anim-speed').title = drill().narration ? `Recorded voice-over at ${drill().narration.speed || 1}× — changing the speed deletes it` : 'Playback speed';
-  // "worse for" selector: skaters that actually collide — a marker that never resolves into an impact doesn't count
+  // "worse for" selector: skaters and coaches that actually collide — a marker that never resolves into an impact doesn't count
   const impacts = sim ? sim.contacts() : [];
   const linked = [...new Set(impacts.flatMap(c => [c.a, c.b]))]
-    .filter(id => getObj(id)?.type === 'skater');
+    .filter(id => isPlayer(getObj(id)));
   const el = $('#impact-loser');
   $('#impact-loser-wrap').hidden = !linked.length;
   $('#impact-loser-wrap').title = impacts // hover explains where the impacts driving this selector are
@@ -3732,7 +3732,7 @@ function renderProps() {
         extra.push(`<button data-act="chipcorner" title="Take a puck from the pile and chip it into the nearest corner">Chip to corner</button>`);
         extra.push(`<button data-act="chipboards" title="Take a puck from the pile and rim it around the end boards to the far corner">Chip around boards</button>`);
       }
-      if (o.pad) extra.push(`<p class="muted small">🛡 Holding a tackle pad — place a 💥 Contact marker where the pad meets a skater's path and they'll take the bump there (staggered and slowed if you pick them as "worse for", but the coach never takes their puck).</p>`);
+      if (o.pad) extra.push(`<p class="muted small">🛡 Holding a tackle pad — place a 💥 Contact marker where the pad meets a skater's path and they'll take the bump there (staggered and slowed if you pick them as "worse for", but the coach never takes their puck). Pick the coach as "worse for" instead and the coach is the one knocked back.</p>`);
       extra.push(`<p class="muted small">A coach can move like a skater, receive passes and pass or shoot the puck. Facing sets which way they hold it while standing.${pile ? '' : ' Stand them on a puck pile to chip pucks into play.'}</p>`);
     }
   }
@@ -3796,7 +3796,7 @@ function contactProps(o) {
   // Skaters need a path to arrive at the marker; a coach (e.g. with a tackle pad) can just stand there.
   const movers = drill().objects.filter(x => (x.type === 'skater' && x.path?.length) || x.type === 'coach');
   const opt = val => `<option value="" ${!val ? 'selected' : ''}>— pick a player —</option>` +
-    movers.map(x => `<option value="${x.id}" ${x.id === val ? 'selected' : ''}>${playerName(x)}${x.type === 'coach' && x.pad ? ' 🛡' : ''} (${x.color})</option>`).join('');
+    movers.map(x => `<option value="${x.id}" ${x.id === val ? 'selected' : ''}>${playerName(x)}${x.type === 'coach' && x.pad ? ' 🛡' : ''}${x.color ? ` (${x.color})` : ''}</option>`).join('');
   const info = sim.contactSync(o.id);
   const name = id => playerName(getObj(id) || {});
   let status;

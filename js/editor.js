@@ -425,7 +425,7 @@ function deleteObject(id) {
     d.objects = d.objects.filter(o => o.id !== id);
     if (isPlayer(victim)) for (const x of d.objects) if (x.trigger?.player === id) delete x.trigger;
     if (victim?.type === 'pile') for (const pk of d.objects) if (pk.type === 'puck' && pk.pile === id) { pk.x = victim.x; pk.y = victim.y; delete pk.pile; }
-    if (isPlayer(victim)) for (const x of d.objects) if (x.type === 'contact') { if (x.a === id) x.a = null; if (x.b === id) x.b = null; }
+    if (isPlayer(victim)) for (const x of d.objects) if (x.type === 'contact') { if (x.a === id) x.a = null; if (x.b === id) x.b = null; if (x.steal === id) delete x.steal; }
     if (d.impactLoser === id) d.impactLoser = null;
     if (isPlayer(victim)) for (const pk of d.objects) if (pk.type === 'puck') {
       if (pk.carrier === id) { pk.carrier = null; pk.x = victim.x; pk.y = victim.y; }
@@ -3732,7 +3732,7 @@ function renderProps() {
         extra.push(`<button data-act="chipcorner" title="Take a puck from the pile and chip it into the nearest corner">Chip to corner</button>`);
         extra.push(`<button data-act="chipboards" title="Take a puck from the pile and rim it around the end boards to the far corner">Chip around boards</button>`);
       }
-      if (o.pad) extra.push(`<p class="muted small">🛡 Holding a tackle pad — place a 💥 Contact marker where the pad meets a skater's path and they'll take the bump there (staggered and slowed if you pick them as "worse for", but the coach never takes their puck). Pick the coach as "worse for" instead and the coach is the one knocked back.</p>`);
+      if (o.pad) extra.push(`<p class="muted small">🛡 Holding a tackle pad — place a 💥 Contact marker where the pad meets a skater's path and they'll take the bump there (staggered and slowed if you pick them as "worse for", but the coach doesn't take their puck unless the marker's <b>Puck</b> setting says so). Pick the coach as "worse for" instead and the coach is the one knocked back.</p>`);
       extra.push(`<p class="muted small">A coach can move like a skater, receive passes and pass or shoot the puck. Facing sets which way they hold it while standing.${pile ? '' : ' Stand them on a puck pile to chip pucks into play.'}</p>`);
     }
   }
@@ -3799,6 +3799,22 @@ function contactProps(o) {
     movers.map(x => `<option value="${x.id}" ${x.id === val ? 'selected' : ''}>${playerName(x)}${x.type === 'coach' && x.pad ? ' 🛡' : ''}${x.color ? ` (${x.color})` : ''}</option>`).join('');
   const info = sim.contactSync(o.id);
   const name = id => playerName(getObj(id) || {});
+  // Puck at the hit: by default the "worse for" player loses it; a marker can instead name who takes it, or rule a steal out.
+  const paired = o.a && o.b && o.a !== o.b;
+  const taker = paired && (o.steal === o.a || o.steal === o.b) ? o.steal : o.steal === 'none' ? 'none' : '';
+  let stealRow = '';
+  if (paired) {
+    const took = info.ok ? drill().objects.filter(x => x.type === 'puck')
+      .flatMap(pk => sim.puck(pk.id).info.steals || []).filter(s => Math.abs(s.t - info.t) < 1e-6 && [o.a, o.b].includes(s.from) && [o.a, o.b].includes(s.to)) : [];
+    const note = !info.ok || taker === 'none' ? ''
+      : took.length ? `<p class="muted">🏒 ${took.map(s => `${name(s.to)} takes the puck off ${name(s.from)}`).join(' · ')}</p>`
+      : taker ? `<p class="warn">⚠ ${name(taker === o.a ? o.b : o.a)} isn't carrying a puck at the hit — nothing for ${name(taker)} to steal</p>` : '';
+    stealRow = `<label class="field inline"><span>Puck</span><select data-prop="steal" title="What happens to a puck one of them is carrying at the hit">
+        <option value="" ${!taker ? 'selected' : ''}>"Worse for" player loses it</option>
+        ${[o.a, o.b].map(id => `<option value="${id}" ${taker === id ? 'selected' : ''}>${name(id)} steals it</option>`).join('')}
+        <option value="none" ${taker === 'none' ? 'selected' : ''}>No steal — carrier keeps it</option>
+      </select></label>${note}`;
+  }
   let status;
   if (!o.a || !o.b || o.a === o.b) status = `<p class="warn">⚠ pick two different players (skaters need a path; a coach can stand still)</p>`;
   else if (!info.ok) status = info.far
@@ -3814,7 +3830,8 @@ function contactProps(o) {
   return `<label class="field inline"><span>Skater A</span><select data-prop="a">${opt(o.a)}</select></label>
     <label class="field inline"><span>Skater B</span><select data-prop="b">${opt(o.b)}</select></label>
     ${status}
-    <p class="muted small">Whoever would arrive first waits at their start so both hit this spot together. Drag the marker to move the contact. Pick who gets the worse of it on the animation bar — they slow to ${Math.round(100 * 0.55)}% and lose the puck to the winner.</p>`;
+    ${stealRow}
+    <p class="muted small">Whoever would arrive first waits at their start so both hit this spot together. Drag the marker to move the contact. Pick who gets the worse of it on the animation bar — they stagger and slow to ${Math.round(100 * 0.55)}%, and lose the puck to the winner unless <b>Puck</b> above says otherwise. A named stealer takes the puck off the other player or coach whoever gets the worse of the hit; passes and shots after the steal belong to them.</p>`;
 }
 
 function skaterOptions(val, noneLabel, exclude = null, selfId = null) {
@@ -3909,8 +3926,7 @@ function puckProps(o) {
       <div class="event-body">${body}</div>
     </div>`;
   }).join('');
-  const steal = ps.info.steal;
-  const stealNote = steal ? `<p class="muted">💥 Stolen at t = ${steal.t.toFixed(1)} s: ${playerName(getObj(steal.from))} loses it to ${playerName(getObj(steal.to))} (impact loser).</p>` : '';
+  const stealNote = (ps.info.steals || []).map(steal => `<p class="muted">💥 Stolen at t = ${steal.t.toFixed(1)} s: ${playerName(getObj(steal.from))} loses it to ${playerName(getObj(steal.to))} (at their contact marker).</p>`).join('');
   return `${stealNote}<label class="field inline"><span>Starts with</span><select data-prop="carrier">${skaterOptions(o.carrier, o.pile ? 'In the puck pile' : 'Loose on the ice')}</select></label>
     <div class="field"><span>Events (in order)</span>${rows || '<p class="muted">No passes or shots yet.</p>'}</div>
     <div class="row"><button data-act="addpass">+ Pass</button><button data-act="addshoot">+ Shoot</button><button data-act="adddump" title="Put the puck somewhere — a corner, the boards, behind a barrier — for someone to go and get">+ Dump</button><button data-act="addpickup">+ Pickup</button></div>
@@ -4030,6 +4046,8 @@ propsBody.addEventListener('input', e => {
   if (key === 'facing') o.facing = el.value === '' ? null : +el.value;
   if (key === 'carrier') { o.carrier = el.value || null; if (o.carrier) delete o.pile; el.blur(); }
   if (o.type === 'contact' && (key === 'a' || key === 'b')) { o[key] = el.value || null; el.blur(); }
+  if (o.type === 'contact' && (!o.steal || (o.steal !== 'none' && o.steal !== o.a && o.steal !== o.b))) delete o.steal; // "" = default; a stealer who left the pair
+  if (o.type === 'contact' && key === 'steal') el.blur();
   if (o.type === 'skater' && key === 'color') lastSkaterColor = o.color;
   if (key === 'side') { if (SIDES[o.side]) o.color = SIDES[o.side].color; else delete o.side; el.blur(); }
   if (key === 'followWp') { o.followWp = Math.max(0, Math.round(+el.value || 0)); syncFollowers(drill()); el.blur(); }

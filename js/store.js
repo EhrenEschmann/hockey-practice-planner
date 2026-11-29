@@ -125,7 +125,7 @@ export function cloneObjects(objects) {
     c.id = map.get(o.id);
     if (c.trigger?.player) c.trigger.player = re(c.trigger.player);
     if (c.follow) c.follow = re(c.follow);
-    if (c.type === 'contact') { c.a = re(c.a); c.b = re(c.b); }
+    if (c.type === 'contact') { c.a = re(c.a); c.b = re(c.b); if (c.steal && c.steal !== 'none') { c.steal = re(c.steal); if (!c.steal) delete c.steal; } }
     if (c.type === 'puck') {
       c.carrier = re(c.carrier);
       if (c.pile) c.pile = re(c.pile);

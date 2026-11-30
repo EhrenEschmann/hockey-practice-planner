@@ -236,7 +236,7 @@ function commit(fn) {
 
 // ---------- tools ----------
 const HINTS = {
-  select: 'Click to select · drag to move · drag handles to reshape · double-click a path to add a waypoint, a waypoint to delete it · Delete removes',
+  select: 'Click to select · drag to move (a skater or coach: just their start — Shift-drag or arrow keys move the whole route) · drag handles to reshape · double-click a path to add a waypoint, a waypoint to delete it · Delete removes',
   pan: 'Drag to pan · scroll / two fingers to pan · pinch or Ctrl+scroll to zoom',
   skater: 'Click to place a skater, then click (or drag) to add path waypoints · Enter/Esc to finish · click an existing skater or coach to extend their path',
   coach: 'Click to place a coach · or drag the Coach button straight onto the ice',
@@ -912,7 +912,12 @@ function onPointerMove(e) {
       if (snap) { dx = Math.round(dx); dy = Math.round(dy); }
       const tr = q => ({ ...q, x: G.round1(q.x + dx), y: G.round1(q.y + dy) }); // spread keeps waypoint flags (e.g. pivot)
       if (o.points) o.points = drag.orig.points.map(tr);
-      else { Object.assign(o, tr(drag.orig)); if (o.path) o.path = drag.orig.path.map(tr); }
+      else {
+        Object.assign(o, tr(drag.orig));
+        // A player's route stays where it is: dragging them moves just their start. Shift-drag carries the whole
+        // route along (placing a pasted copy, shifting a finished pattern) — judged live, so Shift can go down mid-drag.
+        if (o.path) o.path = drag.orig.path.map(e.shiftKey ? tr : q => ({ ...q }));
+      }
       if (o.type === 'puck') { o.carrier = null; delete o.pile; } // dragging detaches; dropping on a skater re-attaches (see onPointerUp)
       syncFocusBox(o);
       for (const it of drag.cargo || []) { // everything inside a focus moves with it (Alt-drag moves just the frame)

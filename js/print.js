@@ -36,14 +36,30 @@ function drillInkBox(d) {
 }
 /** The drill-list labels ("3", or "4a" / "4b" side by side) for the drills that show on the overview; null for a drill with nothing drawn. */
 function overviewNumbers(drills) { const sch = drillSchedule(drills); return drills.map(d => drillInkBox(d) ? sch.byId.get(d.id).label : null); }
+/**
+ * The thin line around one drill's station on the overview: its focus area(s) when it has any — that is the space
+ * it was given — else the box around what it draws, with room for the markers on its edge.
+ */
+function stationOutline(d, box) {
+  const at = 'fill="none" stroke="#374151" stroke-width=".4" stroke-linejoin="round"';
+  const focus = d.objects.filter(o => o.type === 'focus' && (o.points?.length >= 3 || (o.w > 0 && o.h > 0)));
+  if (focus.length) return focus.map(o => o.points?.length >= 3
+    ? `<polygon points="${o.points.map(q => `${G.round1(q.x)},${G.round1(q.y)}`).join(' ')}" ${at}/>`
+    : `<rect x="${G.round1(o.x)}" y="${G.round1(o.y)}" width="${G.round1(o.w)}" height="${G.round1(o.h)}" ${at}/>`).join('');
+  if (!box) return '';
+  const PAD = 3, x0 = Math.max(0, box.x0 - PAD), y0 = Math.max(0, box.y0 - PAD), x1 = Math.min(RINK.W, box.x1 + PAD), y1 = Math.min(RINK.H, box.y1 + PAD);
+  return `<rect x="${G.round1(x0)}" y="${G.round1(y0)}" width="${G.round1(x1 - x0)}" height="${G.round1(y1 - y0)}" rx="1" ${at}/>`;
+}
 function combinedOverview(drills, rink, nums = null) {
   if (!drills.length) return null;
   const boxes = drills.map(drillInkBox);
+  // Each station outlined, so neighbours read as separate spaces: over the ice markings, under everything drawn, and cut off at the boards.
+  const outlines = drills.length > 1 ? `<clipPath id="ovIce"><rect x="0" y="0" width="${RINK.W}" height="${RINK.H}" rx="${/class="floor"/.test(rink) ? 2 : RINK.R}"/></clipPath><g class="ov-stations" clip-path="url(#ovIce)">${drills.map((d, i) => stationOutline(d, boxes[i])).join('')}</g>` : '';
   const merged = { ...drills[0], objects: drills.flatMap(d => d.objects.filter(o => o.type !== 'focus')) }; // no gray-out masks on the shared picture
   // Each drill's number as a badge at the top-left of its space — a white-ringed disc that reads on top of anything.
   const num = i => nums ? nums[i] : i + 1;
   const badges = drills.length > 1 ? boxes.map((b, i) => b && num(i) != null ? `<g transform="translate(${G.round1(G.clamp(b.x0 - 0.5, 3, RINK.W - 3))} ${G.round1(G.clamp(b.y0 - 1, 3.5, RINK.H - 3))})"><circle r="3.4" fill="#111" stroke="#fff" stroke-width=".6"/><text y="1.5" font-size="4.4" font-weight="700" text-anchor="middle" fill="#fff" font-family="system-ui,sans-serif">${num(i)}</text></g>` : '').join('') : '';
-  return standaloneSVG(merged, rink, SVG_STYLE, { x: -3, y: -3, w: RINK.W + 6, h: RINK.H + 6 }).replace(/<\/svg>\s*$/, `<g class="ov-badges">${badges}</g></svg>`);
+  return standaloneSVG(merged, rink + outlines, SVG_STYLE, { x: -3, y: -3, w: RINK.W + 6, h: RINK.H + 6 }).replace(/<\/svg>\s*$/, `<g class="ov-badges">${badges}</g></svg>`);
 }
 
 /**

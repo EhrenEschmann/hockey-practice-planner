@@ -515,7 +515,7 @@ function wirePresentAnims(p) {
     });
     // "Impact: worse for" — same control as the editor's animation bar, when the drill has real impacts
     const impacts = sm.contacts();
-    const linked = [...new Set(impacts.flatMap(c => [c.a, c.b]))].filter(id => dcur.objects.find(o => o.id === id)?.type === 'skater');
+    const linked = [...new Set(impacts.flatMap(c => [c.a, c.b]))].filter(id => isPlayer(dcur.objects.find(o => o.id === id)));
     if (linked.length) {
       bar.querySelector('.pr-impact').innerHTML = `<label class="check small">Impact: worse for <select class="pr-loser">
         <option value="">— even —</option>${linked.map(id => loserOption(dcur.objects.find(x => x.id === id), dcur.impactLoser === id)).join('')}</select></label>`;

@@ -382,23 +382,38 @@ export function makeSim(drill) {
     const passSpeed = +p.passSpeed || DEFAULT_PASS_SPEED;
     const shotSpeed = +p.shotSpeed || DEFAULT_SHOT_SPEED;
 
-    // The contact loser is stripped: a puck they carry transfers to the winner at the hit.
+    // Steals: a puck its carrier holds at a contact marker's hit can change hands there. Per marker (`steal`):
+    //  · a party's id → that player takes it off the other one (skater or coach), whoever gets the worse of the hit
+    //  · 'none'       → the carrier keeps it, even as the drill's "worse for" player
+    //  · unset        → the "worse for" player is stripped by the winner — except by a coach, whose bump (tackle pad)
+    //                   rattles the carrier but doesn't take the puck
     const steals = [];
-    if (drill.impactLoser) for (const c of objs) {
-      if (c.type !== 'contact' || (c.a !== drill.impactLoser && c.b !== drill.impactLoser)) continue;
+    for (const c of objs) {
+      if (c.type !== 'contact' || c.steal === 'none') continue;
+      let from, to;
+      if (c.steal && c.a !== c.b && (c.steal === c.a || c.steal === c.b)) { to = c.steal; from = to === c.a ? c.b : c.a; }
+      else {
+        from = drill.impactLoser;
+        if (!from || (c.a !== from && c.b !== from)) continue;
+        to = c.a === from ? c.b : c.a;
+        if (byId(to)?.type === 'coach') continue;
+      }
       const ci = contactSync(c.id);
-      const winner = c.a === drill.impactLoser ? c.b : c.a;
-      // A coach's bump (tackle pad) rattles the carrier but doesn't take the puck.
-      if (ci.ok && byId(winner)?.type !== 'coach') steals.push({ t: ci.t, from: drill.impactLoser, to: winner, used: false });
+      if (ci.ok) steals.push({ t: ci.t, from, to, used: false });
     }
     steals.sort((x, y) => x.t - y.t);
+    info.steals = []; // every hand-over that actually happened, in order — surfaced in the properties panels
+    /** The puck changes hands at steal `st`: close the carrier's segment there and carry on with the taker. */
+    function strip(st) {
+      segs.push({ t0: t, t1: st.t, kind: 'carried', carrier });
+      t = st.t; carrier = st.to; st.used = true;
+      info.steals.push(info.steal = { t: st.t, from: st.from, to: st.to });
+    }
     /** Push a carried segment up to t1, splitting it wherever a steal strips the carrier. */
     function pushCarried(t1) {
       for (const st of steals) {
         if (st.used || carrier !== st.from || st.t <= t || st.t >= t1) continue;
-        segs.push({ t0: t, t1: st.t, kind: 'carried', carrier });
-        t = st.t; carrier = st.to; st.used = true;
-        info.steal = { t: st.t, from: st.from, to: st.to }; // surfaced in the properties panel
+        strip(st);
       }
       segs.push({ t0: t, t1, kind: 'carried', carrier });
       t = t1;
@@ -406,15 +421,13 @@ export function makeSim(drill) {
 
     for (const ev of p.events || []) {
       // An impact that strips the carrier before this event fires hands the puck over first,
-      // so a pass or shot added after the steal belongs to — and is timed by — the winner.
+      // so a pass or shot added after the steal belongs to — and is timed by — whoever took it.
       if (carrier && (ev.type === 'pass' || ev.type === 'shoot' || ev.type === 'dump')) {
         for (const st of steals) {
           if (st.used || st.from !== carrier || st.t <= t) continue;
           const want = ev.by === 'receiver' ? st.t : evTime(carrier, ev);
           if (want < st.t) break; // the event fires before the hit — current carrier keeps it
-          segs.push({ t0: t, t1: st.t, kind: 'carried', carrier });
-          t = st.t; carrier = st.to; st.used = true;
-          info.steal = { t: st.t, from: st.from, to: st.to };
+          strip(st);
         }
       }
       const rec = { type: ev.type, carrier, ok: false, t: null };

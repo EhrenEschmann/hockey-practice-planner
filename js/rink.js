@@ -112,7 +112,7 @@ export const SVG_STYLE = `
   .warn-t{fill:#dc2626}
   .contact-star{fill:#f59e0b;fill-opacity:.9;stroke:#b45309;stroke-width:.25}
   .fx-burst{pointer-events:none}
-  .skater-body.hit .body{stroke:#dc2626;stroke-width:.5}
+  .skater-body.hit .body,.coach-body.hit .body{stroke:#dc2626;stroke-width:.5}
   .fx-burst polygon{fill:#fbbf24;stroke:#b45309;stroke-width:.2}
   .fx-burst circle{fill:none;stroke:#f59e0b;stroke-width:.4}
   .path-head{fill-opacity:.6}

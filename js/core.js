@@ -111,9 +111,10 @@ function contactOffsets(dr, sm, t) {
       if (d >= CONTACT_DIST || d < 1e-6) continue;
       const loser = dr.impactLoser;
       let [shA, shB] = loser === A ? [0.9, 0.1] : loser === B ? [0.1, 0.9] : [0.5, 0.5]; // the loser absorbs the hit
-      // A coach (planted, often braced behind a tackle pad) doesn't budge — the player takes the whole push.
-      if (mover(A).type === 'coach') { shA = 0; shB = 1; }
-      else if (mover(B).type === 'coach') { shB = 0; shA = 1; }
+      // A coach (planted, often braced behind a tackle pad) doesn't budge — the player takes the whole push —
+      // unless the coach is the one picked as "worse for": then they absorb the hit like any loser.
+      if (mover(A).type === 'coach' && loser !== A) { shA = 0; shB = 1; }
+      else if (mover(B).type === 'coach' && loser !== B) { shB = 0; shA = 1; }
       const push = CONTACT_DIST - d, ux = dx / d, uy = dy / d;
       off.set(A, { x: oa.x + ux * push * shA, y: oa.y + uy * push * shA });
       off.set(B, { x: ob.x - ux * push * shB, y: ob.y - uy * push * shB });
@@ -180,6 +181,11 @@ function returnFrame(dr, sm, root, fx, tr, t0 = sm.duration()) {
         const heading = kk < 1 && d > 0.01 ? Math.atan2(b.y - a.y, b.x - a.x) : sm.skaterPose(o.id, 0).heading;
         el.querySelector('.dir')?.setAttribute('transform', `rotate(${stickRotation({ heading }, o.role)})`);
       }
+      if (el && o.type === 'coach') { el.classList.remove('hit'); el.querySelector('.figure')?.setAttribute('transform', ''); }
+    } else if (o.type === 'coach') { // a standing coach knocked off their spot at the end steps straight back
+      p = { x: o.x, y: o.y };
+      el = root.querySelector(`[data-skater="${o.id}"]`);
+      if (el) { el.classList.remove('hit'); el.querySelector('.figure')?.setAttribute('transform', ''); }
     } else if (o.type === 'puck') {
       const a = sm.puckPos(o.id, T), b = sm.puckPos(o.id, 0);
       p = { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
@@ -210,7 +216,8 @@ function animateFrame(dr, sm, root, fx, t, playing) {
       const b = bump.get(o.id);
       if (b) p = { ...p, x: p.x + b.x, y: p.y + b.y };
       if (knock?.id === o.id) p = { ...p, x: p.x + knock.x, y: p.y + knock.y };
-      if (el && o.type === 'skater') el.classList.toggle('hit', knock?.id === o.id);
+      if (el) el.classList.toggle('hit', knock?.id === o.id);
+      if (el && o.type === 'coach') el.querySelector('.figure')?.setAttribute('transform', knock?.id === o.id ? `rotate(${knock.angle.toFixed(1)})` : '');
       if (el && o.type === 'skater') el.querySelector('.dir')?.setAttribute('transform', `rotate(${stickRotation(p, o.role)})`);
       if (el && o.type === 'coach' && o.stick) el.querySelector('.dir')?.setAttribute('transform', `rotate(${stickRotation(p, 'coach')})`);
       if (el && o.type === 'skater') {
@@ -226,6 +233,16 @@ function animateFrame(dr, sm, root, fx, t, playing) {
           : knock?.id === o.id ? `rotate(${knock.angle.toFixed(1)})` : '');
         const sh = el.querySelector('.shadow');
         if (sh) { sh.style.display = jump > 0 ? '' : 'none'; sh.setAttribute('transform', `translate(${(1.4 * jump).toFixed(2)} ${(2.6 * jump).toFixed(2)})`); }
+      }
+    }
+    else if (o.type === 'coach') {
+      // A standing coach only moves when a contact shoves them (they are "worse for", or bumped by another coach).
+      el = root.querySelector(`[data-skater="${o.id}"]`);
+      const b = bump.get(o.id), k = knock?.id === o.id ? knock : null;
+      p = { x: o.x + (b?.x || 0) + (k?.x || 0), y: o.y + (b?.y || 0) + (k?.y || 0) };
+      if (el) {
+        el.classList.toggle('hit', !!k);
+        el.querySelector('.figure')?.setAttribute('transform', k ? `rotate(${k.angle.toFixed(1)})` : '');
       }
     }
     else if (o.type === 'puck') {
@@ -437,11 +454,11 @@ function makeNarrator(cues, caption) {
   };
 }
 
-/** One "Impact: worse for" option: number + colour name, tinted in the skater's colour (readable fallback for light ones). */
+/** One "Impact: worse for" option: number (or "Coach C") + colour name, tinted in the player's colour (readable fallback for light ones; a coach may have none). */
 function loserOption(o, selected) {
   const hex = skaterHex(o) || '';
-  const tint = o.color === 'white' || o.color === 'yellow' ? '' : ` style="color:${escHtml(hex)}"`;
-  return `<option value="${o.id}"${tint} ${selected ? 'selected' : ''}>${playerName(o)} (${escHtml(o.color || '')})</option>`;
+  const tint = !hex || o.color === 'white' || o.color === 'yellow' ? '' : ` style="color:${escHtml(hex)}"`;
+  return `<option value="${o.id}"${tint} ${selected ? 'selected' : ''}>${playerName(o)}${o.color ? ` (${escHtml(o.color)})` : ''}</option>`;
 }
 
 const taskAudioKey = (teamId, k) => clipKey(`club:${teamId}`, 'task', k.id, k.audio?.at);

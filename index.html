@@ -68,7 +68,7 @@
           <input type="date" class="datepick-native" tabindex="-1" aria-hidden="true">
         </span></label>
         <label class="field" id="new-time-wrap"><span id="new-time-label">Start time</span><input id="new-time" type="time" required></label>
-        <div class="row"><button type="submit" class="primary">Create</button><button type="button" id="plist-cancel">Cancel</button></div>
+        <div class="row"><button type="submit" id="plist-submit" class="primary">Create</button><button type="button" id="plist-cancel">Cancel</button></div>
       </form>
     </div>
   </div>
@@ -136,7 +136,7 @@
   <button id="btn-undo" title="Undo (Ctrl+Z)"><span data-icon="undo"></span> Undo</button>
   <button id="btn-redo" title="Redo (Ctrl+Y)"><span data-icon="redo"></span> Redo</button>
   <span class="sep"></span>
-  <button id="btn-import" title="Import a practice JSON file">Import</button>
+  <button id="btn-import" title="Import a practice JSON file as a new draft: you choose its team, date and start time">Import</button>
   <div id="export-wrap" class="split">
     <button id="btn-export" class="split-main" title="Export this practice as JSON (the default — the arrow has more)">Export</button><button id="btn-export-more" class="split-arrow" title="Other exports">▾</button>
     <div id="export-pop" hidden>

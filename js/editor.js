@@ -1730,30 +1730,67 @@ $('#plist-items').addEventListener('click', e => {
 });
 $('#plist-more').addEventListener('click', () => { plistAll = !plistAll; renderPracticeSelect(); });
 let plistKind = null; // what the create form is making: null = a practice, 'dryland' = an off-ice practice, 'game' = game-prep material, 'message' = a video message
-function openCreateForm(kind) {
+let importing = null; // the documents read from an import file, waiting in the form for their team (and, for a single one, its date and time)
+/** The create form. With `imp` (documents from a file) it is the import form: the same questions, answered from the file to start with. */
+function openCreateForm(kind, imp = null) {
   const f = $('#plist-form'), teams = store.roster.teams.map(t => t.name || '').filter(Boolean);
   if (!teams.length) { $('#plist-pop').hidden = true; alert(`Add a team under 👥 Team first — a ${kind === 'game' ? 'game' : kind === 'message' ? 'video message' : 'practice'} belongs to a team, and the roster is who gets it.`); openTeamMgr(); return; }
-  plistKind = kind;
+  plistKind = kind; importing = imp;
+  const one = imp?.length === 1 ? imp[0] : null, many = !!imp && !one; // several at once: only the team is asked, each keeps its own date and time
   const cur = currentTeam()?.name || store.practice.team || '';
   const msg = kind === 'message'; // a message has a title instead of a date and a start time (it is dated the day it is made)
-  $('#plist-form-title').textContent = kind === 'game' ? 'New game' : kind === 'dryland' ? 'New dryland practice' : msg ? 'New video message' : 'New practice';
-  $('#new-opponent-wrap').hidden = kind !== 'game'; $('#new-opponent').value = '';
-  $('#new-title-wrap').hidden = !msg; $('#new-title').value = ''; $('#new-title').required = msg;
-  $('#new-date-wrap').hidden = msg; $('#new-date').required = !msg;
-  $('#new-time-wrap').hidden = msg; $('#new-time').required = !msg;
+  $('#plist-form-title').textContent = many ? `Import ${imp.length} practices` : `${imp ? 'Import' : 'New'} ${kind === 'game' ? 'game' : kind === 'dryland' ? 'dryland practice' : msg ? 'video message' : 'practice'}`;
+  $('#new-opponent-wrap').hidden = kind !== 'game' || many; $('#new-opponent').value = one?.opponent || '';
+  $('#new-title-wrap').hidden = !msg || many; $('#new-title').value = one?.title || ''; $('#new-title').required = msg && !many;
+  $('#new-date-wrap').hidden = msg || many; $('#new-date').required = !msg && !many;
+  $('#new-time-wrap').hidden = msg || many; $('#new-time').required = !msg && !many;
   $('#new-time-label').textContent = kind === 'game' ? 'Game time' : 'Start time';
   $('#new-team').innerHTML = teams.map(n => `<option value="${escHtml(n)}"${n.toLowerCase() === cur.toLowerCase() ? ' selected' : ''}>${escHtml(n)}</option>`).join('');
-  $('#new-date').value = usDate(todayISO()); $('#new-time').value = store.practice.time || '';
+  $('#new-date').value = usDate(one?.date || todayISO()); $('#new-date').classList.remove('invalid');
+  $('#new-time').value = /^\d\d:\d\d$/.test(one?.time || '') ? one.time : imp ? '' : store.practice.time || '';
+  $('#plist-submit').textContent = imp ? 'Import' : 'Create';
   f.hidden = false; $('.plist-new').hidden = true;
-  (kind === 'game' ? $('#new-opponent') : msg ? $('#new-title') : $('#new-date')).focus();
+  (many ? $('#new-team') : kind === 'game' ? $('#new-opponent') : msg ? $('#new-title') : $('#new-date')).focus();
+}
+/**
+ * A document from an import file as a NEW one for `team`: its own ids, a draft that nobody has been sent, with the
+ * drawings and notes of the original. Recordings and videos are not in the file, so their markers are dropped.
+ */
+function importedDoc(src, team, tm, over = {}) {
+  const p = JSON.parse(JSON.stringify(src));
+  for (const k of ['name', 'teamId', 'stage', 'sharedWith', 'sharedTeam', 'sentCoachesAt', 'sentTeamAt', 'open', 'shareOnly', 'to', 'deleted', 'owner', 'updatedAt']) delete p[k];
+  Object.assign(p, { id: uid(), team, ...(tm ? { teamId: tm.id } : {}), stage: 'draft' }, over);
+  if (!/^\d{4}-\d\d-\d\d$/.test(p.date || '')) p.date = todayISO();
+  p.drills.forEach(d => { d.id = uid(); delete d.intro; delete d.narration; delete d.upload; d.view = d.view || { ...VIEWS.full }; d.objects = cloneObjects(migrateDrill(d).objects); });
+  return p;
 }
 $('#plist-create').addEventListener('click', () => openCreateForm(null));
 $('#plist-create-message').addEventListener('click', () => openCreateForm('message'));
 $('#plist-create-game').addEventListener('click', () => openCreateForm('game'));
 $('#plist-create-dryland').addEventListener('click', () => openCreateForm('dryland'));
-$('#plist-cancel').addEventListener('click', () => { $('#plist-form').hidden = true; $('.plist-new').hidden = false; });
+$('#plist-cancel').addEventListener('click', () => { importing = null; $('#plist-form').hidden = true; $('.plist-new').hidden = false; });
 $('#plist-form').addEventListener('submit', e => {
   e.preventDefault();
+  if (importing) { // from a file: new documents under the chosen team; a single one takes the form's date, time, opponent / title
+    const team = $('#new-team').value, one = importing.length === 1, msg = plistKind === 'message', over = {};
+    if (!team) return;
+    if (one && msg) { over.title = $('#new-title').value.trim(); if (!over.title) return; }
+    if (one && !msg) {
+      over.date = parseUsDate($('#new-date').value); over.time = $('#new-time').value;
+      $('#new-date').classList.toggle('invalid', !over.date);
+      if (!over.date) { $('#new-date').focus(); return; }
+      if (!over.time) return;
+      if (plistKind === 'game') over.opponent = $('#new-opponent').value.trim();
+    }
+    finishActive();
+    const tm = (store.roster.teams || []).find(t => (t.name || '') === team);
+    if (tm) setCurrentTeam(tm.id); // importing for another team moves the editor to that team
+    for (const src of importing) store.addPractice(importedDoc(src, team, tm, over)); // each import is an edit, so it is auto-saved to the cloud too
+    importing = null; sel = null; stopAnim();
+    $('#plist-form').hidden = true; $('.plist-new').hidden = false; $('#plist-pop').hidden = true;
+    renderAll();
+    return;
+  }
   if (plistKind === 'message') { // a video message: a team and a title, then the full sheet to draw on
     const team = $('#new-team').value, title = $('#new-title').value.trim();
     if (!team || !title) return;
@@ -4271,12 +4308,13 @@ $('#file-import').addEventListener('change', async e => {
   try {
     const data = JSON.parse(await f.text());
     const list = data.practice ? [data.practice] : data.practices ? data.practices : Array.isArray(data) ? data : [data];
-    for (const p of list) {
-      if (!p || !Array.isArray(p.drills)) throw new Error('Not a practice file');
-      p.id = uid(); p.drills.forEach(d => { d.id = uid(); delete d.intro; delete d.narration; delete d.upload; d.view = d.view || { ...VIEWS.full }; d.objects = cloneObjects(migrateDrill(d).objects); });
-      finishActive(); store.addPractice(p); // each import is an edit, so it is auto-saved to the cloud too
-    }
-    sel = null; stopAnim(); renderAll();
+    if (!list.length || list.some(p => !p || !Array.isArray(p.drills))) throw new Error('Not a practice file');
+    // Nothing is added yet: the form asks which team it is for (the one being worked on, to start with) and, for a
+    // single practice, its date and start time. It always comes in as a new draft — whatever the file says about
+    // who it was shared with stays behind.
+    const one = list.length === 1 ? list[0] : null;
+    closePopovers(); $('#plist-pop').hidden = false; renderUI();
+    openCreateForm(!one ? null : isGame(one) ? 'game' : isMessage(one) ? 'message' : one.surface === 'dryland' ? 'dryland' : null, list);
   } catch (err) { alert('Import failed: ' + err.message); }
 });
 

@@ -288,6 +288,19 @@ try {
   ok('pulling a practice back from the team removes the families\' access', H('p1').stage === 'coaches');
   await coachA.open('/coach/t1/p1'); s = await coachA.state(); ok('coaches keep theirs', s.cards.length === 3, s);
 
+  console.log('planner: a practice moved to another team stays on the device');
+  await planner.open('/editor/p3');
+  await planner.click('#btn-team'); await planner.click('#team-add');
+  await planner.ev(`(() => { const el = document.querySelector('#team-body input[data-field="teamname"]'); el.value = 'Squirts'; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await planner.click('#team-close');
+  const squirts = await planner.ev(`JSON.parse(localStorage.getItem('hpp.v1')).roster.teams.find(t => t.name === 'Squirts').id`);
+  await waitFor(() => cloud.db.has(`teams/${squirts}`), 'the new team is published');
+  await planner.ev(`(() => { const el = document.querySelector('#practice-team'); el.dispatchEvent(new Event('focus')); el.value = 'Squirts'; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await waitFor(() => cloud.db.has(`teams/${squirts}/practices/p3`) && !cloud.db.has('teams/t1/practices/p3'), 'the practice is filed under its new team in the cloud');
+  await sleep(400);
+  ok('changing a practice\'s team moves it in the cloud and keeps it open in the editor', await planner.ev(`JSON.parse(localStorage.getItem('hpp.v1')).practices.some(p => p.id === 'p3' && p.teamId === ${JSON.stringify(squirts)} && !p.deleted) && document.querySelector('#plist-current').textContent.startsWith('Squirts') && document.querySelector('#team-current').textContent === 'Squirts'`),
+    await planner.ev(`({ open: document.querySelector('#plist-current').textContent, team: document.querySelector('#team-current').textContent, has: JSON.parse(localStorage.getItem('hpp.v1')).practices.map(p => p.id + '@' + p.teamId) })`));
+
   console.log('sign out');
   await coachA.click('#present-account'); await coachA.click('#present-signout');
   await coachA.until(`!document.querySelector('#present-signin').hidden`, 'signed out');

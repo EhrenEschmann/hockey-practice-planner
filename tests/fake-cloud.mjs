@@ -120,6 +120,7 @@ export const pageBackend = (port, user, signInAs) => `
   const id = p => p.split('/').at(-1);
   const P = (t, pid) => 'teams/' + t + '/practices/' + pid, B = (t, pid) => P(t, pid) + '/plan/body';
   const SUBS = ['clips', 'videos', 'views', 'feedback'];
+  const watchers = new Map(); // teamId → the planner's practice listener
   const parts = (h, b) => h ? { ...h, ...(b || {}), drills: b?.drills || [] } : null;
   const merged = async (t, h) => parts(h, await call('get', B(t, h.id)));
   globalThis.__hppBackend = {
@@ -134,9 +135,11 @@ export const pageBackend = (port, user, signInAs) => `
       if (body) await call('set', B(t, p.id), { id: p.id, teamId: t, drills: drills || [], updatedAt: p.updatedAt || 0 });
       await call('set', 'practiceIndex/' + p.id, { teamId: t });
     },
-    async removePractice(t, pid) { for (const n of SUBS) for (const x of await call('list', P(t, pid) + '/' + n)) await call('delete', x.path); await call('delete', B(t, pid)); await call('delete', P(t, pid)); await call('delete', 'practiceIndex/' + pid); },
+    async removePractice(t, pid) { for (const n of SUBS) for (const x of await call('list', P(t, pid) + '/' + n)) await call('delete', x.path); await call('delete', B(t, pid)); await call('delete', P(t, pid)); watchers.get(t)?.('removed', pid, null); await call('delete', 'practiceIndex/' + pid); },
     async movePractice(from, to, p) { for (const n of SUBS) for (const x of await call('list', P(from, p.id) + '/' + n)) await call('set', P(to, p.id) + '/' + n + '/' + id(x.path), x.data); await this.savePractice({ ...p, teamId: to }); await this.removePractice(from, p.id); },
-    subscribePractices: () => () => {},
+    // Like Firestore, the device that deletes a header hears 'removed' on its own listener at once (a delete is not
+    // flagged as a pending write the way a set is). Changes made elsewhere are not followed here.
+    subscribePractices(t, cb) { watchers.set(t, cb); return () => watchers.delete(t); },
     saveTeam: (t, d) => call('set', 'teams/' + t, d), loadTeam: t => call('get', 'teams/' + t),
     async removeTeam(t) { for (const n of ['members', 'players']) for (const x of await call('list', 'teams/' + t + '/' + n)) await call('delete', x.path); await call('delete', 'teams/' + t); },
     saveMember: (t, e, d) => call('set', 'teams/' + t + '/members/' + e, d), removeMember: (t, e) => call('delete', 'teams/' + t + '/members/' + e),

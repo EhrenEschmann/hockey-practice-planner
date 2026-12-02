@@ -355,16 +355,21 @@ export function createSync({ store, backend, onStatus = () => {}, onRemote = () 
   // ----- live updates from elsewhere, per team -----
   function watchTeam(t) {
     if (!uid || unsubs.has(t) || !backend.subscribePractices) return;
-    unsubs.set(t, backend.subscribePractices(t, onChange));
+    unsubs.set(t, backend.subscribePractices(t, (type, id, data) => onChange(type, id, data, t)));
   }
-  function onChange(type, id, data) {
+  /** A change in team `from`'s practices, as its listener reports it. */
+  function onChange(type, id, data, from) {
     if (type === 'error') { status('error', data?.message || String(data)); return; }
     if (data?.shareOnly) return; // a single-drill share copy is not a working document
     if (timers.has(id)) return; // we have unsaved local edits to this one; ours will win when written
     applying = true;
     try {
       if (type === 'removed') {
-        if (!local(id)) return;
+        const mine = local(id);
+        if (!mine) return;
+        // Gone from that team only: the copy here is filed under another one. That is a move — this device's own
+        // (re-homing deletes the old team's copy, and that delete is reported back here), or one made elsewhere.
+        if (from && mine.teamId && mine.teamId !== from) return;
         store.data.practices = store.data.practices.filter(p => p.id !== id);
         if (!store.live.length) store.data.practices.push(store.blankPractice());
         if (store.data.currentId === id) store.switchPractice(store.live[0].id);
